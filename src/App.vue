@@ -48,6 +48,8 @@ import ExtensionDialog from './components/ExtensionDialog.vue'
 import DbBrand from './components/DbBrand.vue'
 import DbIcon from './components/DbIcon.vue'
 import UiIcon from './components/UiIcon.vue'
+import UpdateDialog from './components/UpdateDialog.vue'
+import { runCheck, updateState } from './utils/update-state'
 import { sourceKindText } from './utils/sourceLabel'
 
 const store = useAppStore()
@@ -64,6 +66,21 @@ let offIo: (() => void) | undefined
 const editorRef = ref<InstanceType<typeof SqlEditor> | null>(null)
 const settingsOpen = ref(false)
 const aboutOpen = ref(false)
+const updateOpen = ref(false)
+
+/**
+ * 状态栏更新提示：下载中给进度、下完给安装入口、只是查出新版给一句提醒。
+ * 一律可点开更新弹窗 —— 状态栏负责"看得见"，弹窗负责"做决定"。
+ */
+const updateChip = computed(() => {
+  const s = updateState
+  if (s.downloading) return { kind: 'busy', text: `下载更新 ${s.progress.percent}%` }
+  if (s.filePath && !s.launched) return { kind: 'ready', text: '更新包已下载 · 点击安装' }
+  if (s.result?.hasUpdate && !s.launched) {
+    return { kind: 'new', text: `有新版本 ${s.result.latest}` }
+  }
+  return null
+})
 
 /** SQL 编辑区高度，可拖动分隔条调整。比没工具条时高 34 —— 那一条不能白吃代码行 */
 const editorH = ref(294)
@@ -208,6 +225,14 @@ onMounted(async () => {
   }
   window.addEventListener('keydown', onGlobalKey)
   offIo = window.api.io.onEvent((ev) => io.onEvent(ev))
+
+  /*
+   * 静默检查更新：只写状态，不弹窗打扰。
+   * 有新版本时齿轮和状态栏会挂提示，用户想看再点开。纯内网机器可以在设置里关掉。
+   */
+  if (store.config.settings.updateAutoCheck !== false) {
+    void runCheck(store.config.settings.updateFeed || '')
+  }
 
   /*
    * 告诉主进程"首屏画好了，可以显示窗口了"。
@@ -1206,6 +1231,7 @@ async function doImport(): Promise<void> {
           @new-query="createQuery"
           @settings="settingsOpen = true"
           @about="aboutOpen = true"
+          @update="updateOpen = true"
         />
 
         <!--
@@ -1656,6 +1682,17 @@ async function doImport(): Promise<void> {
         <span class="s-item dim">{{ formatDuration(store.result.durationMs) }}</span>
         <span class="s-item dim">{{ store.result.results.length }} 条语句</span>
       </template>
+      <!-- 更新提示做成可点的小条：下载进度 / 已下载待安装 / 有新版本 -->
+      <button
+        v-if="updateChip"
+        class="s-item upd-chip"
+        :class="updateChip.kind"
+        :title="'点击查看更新详情'"
+        @click="updateOpen = true"
+      >
+        {{ updateChip.text }}
+      </button>
+
       <span class="s-item dim">v{{ store.info?.version ?? '0.1.0' }}</span>
     </footer>
 
@@ -1680,6 +1717,10 @@ async function doImport(): Promise<void> {
         <el-form-item label="回车执行">
           <el-switch v-model="store.config.settings.runOnEnter" @change="onSettingChange" />
           <span class="hint">开启后换行用 Shift + 回车</span>
+        </el-form-item>
+        <el-form-item label="启动时检查更新">
+          <el-switch v-model="store.config.settings.updateAutoCheck" @change="onSettingChange" />
+          <span class="hint">关掉后只在齿轮菜单里手动查</span>
         </el-form-item>
         <el-form-item label="配置文件">
           <div class="cfg-actions">
@@ -1715,8 +1756,25 @@ async function doImport(): Promise<void> {
           Electron {{ store.info?.electron }} · Node {{ store.info?.node }} · Chromium
           {{ store.info?.chrome }}
         </p>
+        <div class="about-actions">
+          <el-button
+            size="small"
+            type="primary"
+            @click="
+              () => {
+                aboutOpen = false
+                updateOpen = true
+              }
+            "
+          >
+            检查更新<span v-if="updateState.result?.hasUpdate" class="upd-badge" />
+          </el-button>
+        </div>
       </div>
     </el-dialog>
+
+    <!-- 检查更新：检查 / 下载 / 安装都在同一个弹窗里走完 -->
+    <UpdateDialog v-model="updateOpen" />
 
     <!-- 全局右键菜单：一份渲染器管整个应用（含弹窗里的输入框） -->
     <ContextMenu />
@@ -2147,6 +2205,36 @@ async function doImport(): Promise<void> {
   margin: 14px 0 0;
   color: var(--text-faint);
   font-size: 10.5px;
+}
+.about-actions {
+  margin-top: 14px;
+}
+.upd-badge {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+}
+
+/* 状态栏更新提示：可点，但别做成大按钮顶高 26px 的状态栏 */
+.upd-chip {
+  border: none;
+  border-radius: 3px;
+  padding: 1px 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.upd-chip:hover {
+  background: var(--bg-hover);
+}
+.upd-chip.ready {
+  color: var(--success);
 }
 </style>
 

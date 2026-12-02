@@ -32,7 +32,8 @@ import type {
   SequenceInfo,
   SourceTarget,
   TriggerInfo,
-  TypeInfo
+  TypeInfo,
+  UpdateAsset
 } from './types'
 import { ConfigStore } from './modules/config-store'
 import {
@@ -55,6 +56,12 @@ import {
   saveRoleGrants
 } from './modules/roles'
 import { driverReport } from './modules/drivers'
+import {
+  cancelDownload,
+  checkForUpdates,
+  downloadUpdate,
+  installUpdate
+} from './modules/updater'
 import {
   cancel,
   closeAll,
@@ -857,6 +864,19 @@ function registerIpc(): void {
     chrome: process.versions.chrome,
     drivers: driverReport()
   }))
+
+  /* ---------------- 检查更新 ---------------- */
+
+  register('update:check', (feed: string) => checkForUpdates(feed))
+  register('update:download', async (asset: UpdateAsset) => {
+    const filePath = await downloadUpdate(asset, (progress) => {
+      mainWindow?.webContents.send('update:progress', progress)
+    })
+    // null = 用户取消，不是错误
+    return filePath ? { path: filePath } : null
+  })
+  ipcMain.on('update:cancel', () => cancelDownload())
+  register('update:install', (filePath: string) => installUpdate(filePath))
 
   /* ---------------- 文件与剪贴板 ---------------- */
 

@@ -30,7 +30,10 @@ import type {
   SourceTarget,
   ThDbApi,
   TriggerInfo,
-  TypeInfo
+  TypeInfo,
+  UpdateAsset,
+  UpdateCheckResult,
+  UpdateProgress
 } from './types'
 
 /**
@@ -315,6 +318,17 @@ const api: ThDbApi = {
      * 差 55ms 左右，看着就是界面"晃"出来一下）。
      */
     painted: () => ipcRenderer.send('app:painted')
+  },
+  update: {
+    check: (feed: string) => ipcRenderer.invoke('update:check', feed),
+    download: (asset: UpdateAsset) => ipcRenderer.invoke('update:download', asset),
+    cancel: () => ipcRenderer.send('update:cancel'),
+    install: (filePath: string) => ipcRenderer.invoke('update:install', filePath),
+    onProgress: (cb: (p: UpdateProgress) => void) => {
+      const handler = (_e: unknown, p: UpdateProgress): void => cb(p)
+      ipcRenderer.on('update:progress', handler)
+      return () => ipcRenderer.removeListener('update:progress', handler)
+    }
   },
   dialog: {
     pickSave: (title: string, defaultName: string, filterName: string, ext: string) =>

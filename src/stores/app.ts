@@ -181,7 +181,7 @@ interface OpenConn {
 
 const EMPTY_CONFIG: AppConfig = {
     connections: [],
-    settings: { theme: 'dark', fontSize: 13, runOnEnter: false }
+    settings: { theme: 'dark', fontSize: 13, runOnEnter: false, updateAutoCheck: true }
   }
 
 /* ------------------------------------------------------------ 工作区标签 */
@@ -546,6 +546,8 @@ export const useAppStore = defineStore('app', () => {
 
   async function init(): Promise<void> {
     const [cfg, appInfo] = await Promise.all([window.api.config.load(), window.api.app.info()])
+    // 老配置文件没有这个键：补成 true，开关才有确定的初值
+    if (cfg.settings.updateAutoCheck === undefined) cfg.settings.updateAutoCheck = true
     config.value = cfg
     info.value = appInfo
     applyTheme(cfg.settings.theme)

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { WorkspaceTab } from '../stores/app'
 import { canCloseTab } from '../utils/closeGuard'
+import { updateState } from '../utils/update-state'
 import UiIcon from './UiIcon.vue'
 import { sourceKindText } from '../utils/sourceLabel'
 
@@ -20,6 +21,7 @@ const emit = defineEmits<{
   'new-query': []
   settings: []
   about: []
+  update: []
 }>()
 
 /* ------------------------------------------------------------ 连接色点 */
@@ -177,12 +179,16 @@ function pickFromAll(id: string): void {
 const appOpen = ref(false)
 const appEl = ref<HTMLDivElement | null>(null)
 
-function pickApp(what: 'settings' | 'about'): void {
+function pickApp(what: 'settings' | 'about' | 'update'): void {
   appOpen.value = false
   // emit 的重载按字面量收窄，联合类型传不进去，只能分开写
   if (what === 'settings') emit('settings')
+  else if (what === 'update') emit('update')
   else emit('about')
 }
+
+/** 有新版本未处理时，齿轮和菜单项都挂个红点；用户看过一次就消掉 */
+const hasUpdate = computed(() => !!updateState.result?.hasUpdate && !updateState.launched)
 
 /* 点空白处收起菜单 / 下拉 */
 function onDocMouseDown(e: MouseEvent): void {
@@ -260,13 +266,19 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMouseDown))
     <!-- 应用级入口：跟标签操作隔一条竖线，避免被当成"再来一个标签按钮" -->
     <span class="vsep" />
     <div ref="appEl" class="appwrap">
-      <button class="obtn gear" title="设置 / 关于" @click="appOpen = !appOpen">
+      <button class="obtn gear" :title="hasUpdate ? '有新版本可用 · 设置 / 关于' : '设置 / 关于'" @click="appOpen = !appOpen">
         <UiIcon name="tune" />
+        <span v-if="hasUpdate" class="upd-dot" />
       </button>
       <div v-if="appOpen" class="app-menu">
         <button class="app-item" @click="pickApp('settings')">
           <UiIcon name="tune" />
           <span>设置</span>
+        </button>
+        <button class="app-item" @click="pickApp('update')">
+          <UiIcon name="info" />
+          <span>检查更新</span>
+          <span v-if="hasUpdate" class="upd-dot" />
         </button>
         <button class="app-item" @click="pickApp('about')">
           <UiIcon name="info" />
@@ -620,10 +632,25 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMouseDown))
 }
 /* 齿轮比 ‹ › ▾ 那几个字形按钮重一档，否则看着像第四个小箭头 */
 .gear {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 14px;
+}
+/* 更新提示点：用青色而不是红色，红色在这套界面里是"错误 / 断开" */
+.upd-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.gear .upd-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  box-shadow: 0 0 0 1px var(--bg-panel);
 }
 .app-menu {
   position: absolute;

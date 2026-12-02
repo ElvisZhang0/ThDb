@@ -292,6 +292,79 @@ export interface AppSettings {
   snippets?: SqlSnippet[]
   /** SQL 执行历史：最近 200 条，超出的最旧记录会被丢掉 */
   queryHistory?: QueryHistoryItem[]
+  /**
+   * 启动时静默检查更新。没写过这个键就按"开"处理 —— 老配置升级后不用手改。
+   * 纯内网机器可以关掉，只在「关于 → 检查更新」里手动查。
+   */
+  updateAutoCheck?: boolean
+  /**
+   * 自定义更新源（指向 latest.json 的完整 URL，也支持 file://）。
+   * 留空走内置的三条通道（直连 GitHub + 两个国内加速）。
+   */
+  updateFeed?: string
+}
+
+/* --------------------------------------------------------------- 检查更新 */
+
+/**
+ * 内置更新源：直连 + 两个国内加速，并发请求谁先回用谁。
+ *
+ * 地址用 `releases/latest/download/latest.json` —— 永远指向最新 Release 的同名附件，
+ * 发版时不用改代码。只对 public 仓库有效。
+ */
+export const DEFAULT_UPDATE_FEEDS: string[] = [
+  'https://github.com/ElvisZhang0/ThDb/releases/latest/download/latest.json',
+  'https://ghfast.top/https://github.com/ElvisZhang0/ThDb/releases/latest/download/latest.json',
+  'https://gh-proxy.com/https://github.com/ElvisZhang0/ThDb/releases/latest/download/latest.json'
+]
+
+export const DEFAULT_UPDATE_FEED = DEFAULT_UPDATE_FEEDS[0]
+
+/** 已知 GitHub 加速前缀：下载地址自动补镜像，直连断流时能换道 */
+export const GH_MIRROR_PREFIXES = ['https://ghfast.top/', 'https://gh-proxy.com/']
+
+/** latest.json 里的一个安装包 */
+export interface UpdateAsset {
+  /** win32 / darwin / linux */
+  platform: string
+  /** x64 / arm64 */
+  arch: string
+  /** exe / dmg / zip / AppImage / deb / rpm / tar.gz */
+  format: string
+  url: string
+  /** 备用镜像（不含 url 本身），按顺序兜底 */
+  mirrors?: string[]
+  size?: number
+  /** 小写十六进制；有就必须校验，防内网源放错版本 */
+  sha256?: string
+}
+
+export interface UpdateManifest {
+  version: string
+  publishedAt?: string
+  notes?: string
+  assets: UpdateAsset[]
+}
+
+export interface UpdateCheckResult {
+  current: string
+  latest?: string
+  hasUpdate: boolean
+  notes?: string
+  asset?: UpdateAsset
+  /** 实际取到数据的通道（可能是某个镜像） */
+  feed?: string
+  /** 失败原因，原样带出来给用户看 */
+  error?: string
+  /** 有新版本但没有当前平台的包（免安装版不算） */
+  unsupported?: string
+}
+
+export interface UpdateProgress {
+  transferred: number
+  total: number
+  percent: number
+  speed: number
 }
 
 export interface AppConfig {
@@ -3274,6 +3347,15 @@ export interface ThDbApi {
     info: () => Promise<AppInfo>
     /** 首屏画完了 —— 主进程等到这个信号才显示窗口，避免"先一块底色、再冒出界面" */
     painted: () => void
+  }
+  /** 检查更新：拉取 latest.json、下载校验、拉起安装程序 */
+  update: {
+    check: (feed: string) => Promise<UpdateCheckResult>
+    /** null = 用户取消下载，不是错误 */
+    download: (asset: UpdateAsset) => Promise<{ path: string } | null>
+    cancel: () => void
+    install: (filePath: string) => Promise<string>
+    onProgress: (cb: (p: UpdateProgress) => void) => () => void
   }
   /**
    * 导入 / 导出的任务通道。
