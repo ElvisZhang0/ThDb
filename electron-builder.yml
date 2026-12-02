@@ -21,6 +21,9 @@ asarUnpack:
   - '**/node_modules/mysql2/**'
   - '**/node_modules/dmdb/**'
   - '**/node_modules/@dmdb/**'
+  # SSH 隧道：ssh2 的 cpu-features 是原生 .node，且运行时按路径读自身模块
+  - '**/node_modules/ssh2/**'
+  - '**/node_modules/cpu-features/**'
 
 # 不在打包时重编原生模块：仓库里没有 vs 工具链，重编必失败。
 # dmdb 的预编译 .node 是 npm 包里自带的，直接可用。
@@ -93,7 +96,7 @@ linux:
 
 deb:
   # deb 的 control 文件必须有 Maintainer，没有 email 会直接构建失败
-  maintainer: 张萌 <zhangmeng@example.com>
+  maintainer: 张萌 <13311250107@163.com>
   priority: optional
   depends:
     - libgtk-3-0

@@ -1,0 +1,31 @@
+/*
+ * 首屏骨架：只画底部那条 26px 状态栏，避免窗口露出时底边是空的。
+ * 原来是 index.html 里的内联 <style>，但当前 Vite 版本在「内联样式 + Electron 多构建」
+ * 下会报 html-inline-proxy 找不到模块，编译过不去。挪成外链后仍在 head 里同步加载，
+ * 首屏时机不变，构建链路也干净。
+ */
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+#boot-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  /* 与 .status 同高：border-box 下这 26px 里含了上面那 1px 分隔线 */
+  height: 26px;
+  border-top: 1px solid rgba(128, 132, 142, 0.28);
+  pointer-events: none;
+}
+/*
+ * 双保险：#app 一旦被 Vue 填上内容，骨架条自己就让位。
+ * 正常情况下 App.vue onMounted 会把它 remove 掉；万一挂载中途抛错没走到那一步，
+ * 这里也不会在真实状态栏上压一条重复的细线。
+ */
+#app:not(:empty) ~ #boot-bar {
+  opacity: 0;
+}

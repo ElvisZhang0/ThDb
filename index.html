@@ -10,12 +10,27 @@
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: http: https:; script-src 'self' 'unsafe-inline'"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.autonavi.com https://*.amap.com https://*.tianditu.gov.cn; font-src 'self' data:; connect-src 'self' ws: http: https:; script-src 'self' 'unsafe-inline'"
     />
     <title>ThBD</title>
+    <!--
+      首屏骨架单独一个外链 CSS：src/style.css 是随 JS 一起加载的，那会儿还没有它。
+      只做一件事 —— 把底部那条状态栏先画出来。
+
+      为什么需要：主进程要等渲染进程回报"首屏画完"才 show（冷启动 / 杀软扫盘时
+      会落到 2.6s 兜底），这段时间里窗口是底色 + 空白，状态栏要等 Vue 挂载才出现，
+      底部等于凭空长高 26px。先画一条同高的分隔线，窗口一露脸底部就是"满"的，
+      Vue 挂载后真实的 .status 接管这条线，位置和高度完全一致，看不出换人。
+
+      用半透明灰而不是写死某个主题色：骨架跑在主题确定之前（主题存在配置里，
+      由渲染进程读出来才写到 <html data-theme>），半透明灰在深浅两套底上都只是
+      一条淡淡的分隔线，不会出现"深色骨架闪在浅色界面上"。
+    -->
+    <link rel="stylesheet" href="/src/boot.css" />
   </head>
   <body>
     <div id="app"></div>
+    <div id="boot-bar" aria-hidden="true"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

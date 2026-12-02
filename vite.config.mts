@@ -20,7 +20,8 @@ const projectRoot = import.meta.dirname
  * 匹配不到 'mysql2/promise' —— 用数组的写法会让 mysql2 整个被内联进 main.js（多出 1MB）。
  * 正则按"包名 + 可选子路径"匹配，一次覆盖干净。
  */
-const NATIVE_DEPS = /^(pg|pg-native|pg-pool|pg-protocol|mysql2|dmdb|@dmdb|electron)(\/.*)?$/
+const NATIVE_DEPS =
+  /^(pg|pg-native|pg-pool|pg-protocol|mysql2|dmdb|@dmdb|redis|@redis|ssh2|cpu-features|electron|mongodb|bson|mongodb-connection-string-url|@mongodb-js\/zstd|kerberos|snappy|socks|aws4|gcp-metadata)(\/.*)?$/
 
 // 每次启动清掉上一次的主进程产物，避免旧代码残留
 try {

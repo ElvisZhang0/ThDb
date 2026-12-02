@@ -1,72 +1,144 @@
 /* ============================================================================
  * ThBD 全局样式
  *
+ * 视觉基线对齐 ThShell：极深蓝黑底盘 + 青色强调、8px 圆角、紧凑行高。
  * 深浅色都靠 :root[data-theme] 上的一套 CSS 变量切换 —— 不用 Element Plus 的
  * html.dark（那套变量名是 el- 前缀，改不动我们自己的组件）。两套变量同名，
  * 组件里只写 var(--xxx)，切主题时浏览器整片重算，没有 JS 参与重绘。
  * ========================================================================== */
 
 :root {
-  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI',
-    'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'SF Mono', Menlo,
-    'Microsoft YaHei Mono', monospace;
+  --font-ui: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'Menlo', monospace;
 
-  --radius: 6px;
-  --radius-sm: 4px;
-  --sidebar-w: 280px;
+  --radius: 8px;
+  --radius-sm: 5px;
+  --radius-lg: 12px;
+  --sidebar-w: 260px;
 
   /* 行高、字号在结果表和结构树里必须一致，否则两处对齐会错开 */
   --row-h: 26px;
   --text-sm: 12px;
   --text-base: 13px;
+
+  /* 图标阶梯：Element Plus 的图标是 1024 viewBox 的方形 SVG，字形只占 1em 的
+     七成多，所以 font-size 要比"想要的视觉高度"再放一档 */
+  --icon-xs: 14px;
+  --icon-sm: 16px;
+  --icon-md: 17px;
+  --icon-lg: 19px;
+  --icon-xl: 21px;
+
+  /*
+   * 原生 <select> 的自绘箭头。
+   *
+   * 系统那个箭头各平台长得都不一样（Windows 是细三角、mac 是圆角矩形），
+   * 而且不跟主题走 —— 深色界面里它偏偏是浅灰的凸起控件。统一换成这枚描边箭头，
+   * #8a94a6 在深浅两套底上都够看，所以不做主题分支。
+   */
+  --chevron: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'><path d='M1 1L4 4L7 1' stroke='%238a94a6' stroke-width='1.3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>");
 }
 
 :root[data-theme='dark'] {
-  --bg: #16181d;
-  --bg-panel: #1b1e24;
-  --bg-elev: #22262e;
-  --bg-hover: #272b34;
-  --bg-active: #2e3742;
-  --border: #2b303a;
-  --border-soft: #24282f;
+  --bg: #0f1218;
+  --bg-panel: #161a23;
+  --bg-panel-2: #1b202b;
+  --bg-elev: #232936;
+  /*
+   * 悬停底色 —— 深色下必须是"提亮"，而且要用半透明白。
+   *
+   * 原来写死 #212734，比 --bg-elev(#232936) 还暗两格、比 --bg-panel 才亮一点，
+   * 一旦悬停发生在浮起来的面上（下拉面板、工具条、弹窗），色差只剩 1.0x，
+   * 鼠标扫过去等于没有反馈 —— 下拉列表里最明显。
+   *
+   * 用白色透明度而不是再挑一个固定灰：悬停会落在 --bg-panel / --bg-panel-2 /
+   * --bg-elev / --bg-data 好几种底上，固定色只能跟其中一层对上；半透明是相对
+   * 提亮，铺在哪一层都是"这一格亮了一档"。浅色主题那边反过来压暗（见下）。
+   */
+  --bg-hover: rgba(255, 255, 255, 0.09);
+  --bg-active: #26303f;
+  /*
+   * 数据区（结果列表）的底。
+   *
+   * 它跟 --bg 分开是有原因的：数据区里一格一格的值才是主角，底色不该是
+   * "页面"那一层。浅色下页面是 #ebeff5，如果数据列表也用它，表头（白）跟
+   * 行区（灰蓝）就成了两个颜色，整块看着发暗、发脏；白底才跟单元格里的黑字
+   * 对得上。深色下两者同值，观感不变。
+   */
+  --bg-data: #0f1218;
+  /*
+   * 输入框（input / textarea / select）的底。
+   *
+   * 深色下比面板暗一档，读起来是"凹进去一格"；浅色下反过来用纯白 ——
+   * 面板也是白，靠 1px 边框分层。如果浅色也沿用 --bg(#ebeff5)，
+   * 白面板里就嵌着一块灰，像禁用态（角色、序列这些表单页最明显）。
+   */
+  --field-bg: #0f1218;
+  --border: #252c39;
+  --border-soft: #1e242f;
 
-  --text: #dde2ea;
-  --text-dim: #8b93a1;
-  --text-faint: #626a78;
+  --text: #dce4ef;
+  --text-dim: #93a0b4;
+  --text-faint: #5d697c;
 
-  --accent: #3fb9a0;
-  --accent-hover: #4ecdb2;
-  --accent-soft: rgba(63, 185, 160, 0.14);
-  --danger: #e0555f;
-  --warn: #d9a34a;
-  --null: #6d7583;
+  --accent: #2dd4bf;
+  --accent-hover: #4fe0ce;
+  --accent-2: #38bdf8;
+  --accent-soft: rgba(45, 212, 191, 0.13);
+  --accent-line: rgba(45, 212, 191, 0.35);
 
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --danger: #f87171;
+  --warn: #fbbf24;
+  --success: #34d399;
+  --null: #5d697c;
+
+  --icon-muted: #7d879a;
+  --dot-idle: #3d4759;
+  --scroll-thumb: #2c3444;
+  --scroll-thumb-hover: #3c4759;
+  --hover-tint: rgba(255, 255, 255, 0.06);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.55);
   color-scheme: dark;
 }
 
 :root[data-theme='light'] {
-  --bg: #f7f8fa;
+  --bg: #ebeff5;
   --bg-panel: #ffffff;
-  --bg-elev: #f1f3f6;
-  --bg-hover: #eceff3;
-  --bg-active: #e2e8ef;
-  --border: #e0e3e9;
-  --border-soft: #ebedf1;
+  --bg-panel-2: #f4f6fa;
+  --bg-elev: #ffffff;
+  --bg-hover: #e9edf4;
+  --bg-active: #dde3ec;
+  /* 数据列表：纯白。浅色下表格必须比页面亮，见 dark 那边 --bg-data 的注释 */
+  --bg-data: #ffffff;
+  /* 见 dark 那边 --field-bg 的注释：浅色下输入框是纯白 + 边框 */
+  --field-bg: #ffffff;
+  --border: #d5dce6;
+  --border-soft: #e6ebf2;
 
-  --text: #1d222b;
-  --text-dim: #626a78;
-  --text-faint: #8d95a3;
+  --text: #1c2635;
+  --text-dim: #4a5668;
+  --text-faint: #6d798b;
 
-  --accent: #0f9b83;
-  --accent-hover: #0c8a74;
-  --accent-soft: rgba(15, 155, 131, 0.1);
-  --danger: #d33f4a;
-  --warn: #b8791a;
-  --null: #9aa1ad;
+  --accent: #0d9488;
+  --accent-hover: #0a766d;
+  --accent-2: #0284c7;
+  --accent-soft: rgba(13, 148, 136, 0.1);
+  --accent-line: rgba(13, 148, 136, 0.35);
 
-  --shadow: 0 8px 28px rgba(16, 24, 40, 0.12);
+  --danger: #dc2626;
+  --warn: #d97706;
+  --success: #059669;
+  --null: #6d798b;
+
+  --icon-muted: #7b8798;
+  --dot-idle: #c3cbd8;
+  --scroll-thumb: #c6cede;
+  --scroll-thumb-hover: #aab5c8;
+  --hover-tint: rgba(24, 39, 60, 0.05);
+  --shadow: 0 12px 30px rgba(24, 39, 60, 0.14);
+  --shadow-pop: 0 12px 30px rgba(24, 39, 60, 0.14);
   color-scheme: light;
 }
 
@@ -79,6 +151,7 @@ body,
 #app {
   height: 100%;
   margin: 0;
+  padding: 0;
 }
 
 body {
@@ -86,6 +159,7 @@ body {
   font-size: var(--text-base);
   background: var(--bg);
   color: var(--text);
+  -webkit-font-smoothing: antialiased;
   /* 拖拽选中的默认蓝在深色底上很刺眼，换成主题色 */
   -webkit-user-select: none;
   user-select: none;
@@ -101,68 +175,91 @@ textarea,
   user-select: text;
 }
 
+/* ---------------------------------------------------------------- 滚动条 */
+
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border);
+  background: var(--scroll-thumb);
   border-radius: 6px;
   border: 2px solid transparent;
-  background-clip: padding-box;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-faint);
-  background-clip: padding-box;
+  background: var(--scroll-thumb-hover);
+  background-clip: content-box;
 }
-::-webkit-scrollbar-corner,
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
 /* ---------------------------------------------------------------- Element Plus */
 
+/*
+ * EP 默认的 fill 是一整套近白色阶（#f5f7fa 之类），不映射的话任何
+ * "hover / 选中 / 禁用"底色都会在深色界面上糊成一块白 —— 这就是
+ * text 按钮悬停变白块的根源。按深浅层级对齐到我们自己的灰阶。
+ */
 :root {
   --el-color-primary: var(--accent);
+  --el-color-primary-light-3: var(--accent-hover);
+  --el-color-primary-light-5: var(--accent-hover);
+  --el-color-primary-light-7: var(--accent-hover);
+  --el-color-primary-light-8: var(--accent-hover);
+  --el-color-primary-light-9: var(--accent-soft);
+  --el-color-primary-dark-2: var(--accent);
+
   --el-border-radius-base: var(--radius-sm);
   --el-font-family: var(--font-ui);
+
+  --el-bg-color: var(--bg-panel);
+  --el-bg-color-overlay: var(--bg-elev);
+  --el-fill-color-blank: var(--bg-panel-2);
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border-soft);
+  --el-text-color-primary: var(--text);
+  --el-text-color-regular: var(--text-dim);
+  --el-text-color-secondary: var(--text-faint);
+  --el-text-color-disabled: var(--text-faint);
+  --el-text-color-placeholder: var(--text-faint);
+  --el-fill-color: var(--bg-active);
+  --el-fill-color-light: var(--bg-hover);
+  --el-fill-color-lighter: var(--bg-panel-2);
+  --el-fill-color-extra-light: var(--bg-panel);
+  --el-fill-color-dark: var(--bg-active);
+  --el-fill-color-darker: var(--bg-active);
+  --el-disabled-bg-color: var(--bg-panel-2);
+  --el-disabled-border-color: var(--border);
+  /*
+   * el-loading 的遮罩色（.el-loading-mask { background: var(--el-mask-color) }）。
+   *
+   * 原来这里写的是 rgba(10,13,18,.75) —— 一个 75% 的纯黑，大概是照着「弹窗背后
+   * 该压暗」的直觉填的。但 el-dialog 的遮罩走的是 --el-overlay-color-lighter，
+   * 这条根本没用在弹窗上，只落在了 loading 上：于是浅色主题里任何一块
+   * v-loading（表设计器读字段、SQL 预览、结果集翻页）都被涂成一块深灰，
+   * 看着不像"正在加载"，像这块界面坏了。
+   *
+   * 遮罩的语义是"这块内容还没到"，那就跟面板同色、只是半透明 —— 内容淡出，
+   * 而不是换成另一套明度。跟着 --bg-panel 走，深色主题自动变成压暗一层。
+   */
+  --el-mask-color: color-mix(in srgb, var(--bg-panel) 72%, transparent);
 }
 
-.el-dialog {
-  --el-dialog-bg-color: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-}
-
-.el-dialog__title,
-.el-form-item__label {
-  color: var(--text) !important;
-}
-
-.el-input__wrapper,
-.el-textarea__inner,
-.el-select__wrapper {
-  background: var(--bg-elev) !important;
-  box-shadow: 0 0 0 1px var(--border) inset !important;
-}
-
-.el-input__wrapper.is-focus,
-.el-select__wrapper.is-focused {
-  box-shadow: 0 0 0 1px var(--accent) inset !important;
-}
-
-.el-input__inner,
-.el-textarea__inner {
-  color: var(--text) !important;
+/* text / link 按钮悬停统一：避免悬停时字比底色还淡 */
+.el-button.is-text:not(.is-disabled):hover,
+.el-button.is-text:not(.is-disabled):focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .el-button {
-  --el-button-bg-color: var(--bg-elev);
-  --el-button-text-color: var(--text);
-  --el-button-border-color: var(--border);
-  --el-button-hover-bg-color: var(--bg-hover);
-  --el-button-hover-border-color: var(--text-faint);
-  --el-button-hover-text-color: var(--text);
+  font-weight: 500;
 }
 
 .el-button--primary {
@@ -174,7 +271,560 @@ textarea,
   --el-button-hover-text-color: #06231f;
 }
 
+/*
+ * 弹框整体收紧一档。
+ *
+ * EP 默认是"网页表单"的尺寸：input 32px、字号 14、每项间距 18px。放进这个
+ * 行高 26、字号 12.5 的 IDE 界面里，一屏只能塞五六个字段，看着就笨重。
+ * 这里统一压到 26px / 12.5px，并对齐工具栏的密度。
+ */
+.el-dialog {
+  --el-dialog-padding-primary: 16px;
+  --el-dialog-bg-color: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
+.el-dialog__header {
+  border-bottom: 1px solid var(--border-soft);
+  padding: 11px 16px 9px;
+  margin-bottom: 0;
+}
+
+.el-dialog__headerbtn {
+  top: 8px;
+  right: 10px;
+  width: 26px;
+  height: 26px;
+}
+
+.el-dialog__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.el-dialog__body {
+  padding: 12px 16px 4px;
+}
+
+.el-dialog__footer {
+  padding: 8px 16px 12px;
+}
+
+/*
+ * 表单行：标签与输入框都按 24px 行高对齐。
+ *
+ * 24 是 Element Plus 的 small 尺寸（全局默认已设成 small，见 main.ts）。
+ * 这里仍然显式写一遍：弹窗里这套值原先是 26px 的"准大号"，
+ * 留着会跟对话框外面的表单差一档，同一张界面两种控件高度。
+ */
+.el-dialog .el-form-item {
+  margin-bottom: 10px;
+}
+.el-dialog .el-form-item:last-child {
+  margin-bottom: 0;
+}
+.el-dialog .el-form-item__label {
+  font-size: 12px;
+  line-height: 24px;
+  padding-right: 8px;
+}
+.el-dialog .el-form-item__content {
+  line-height: 24px;
+  font-size: 12px;
+}
+
+/* 输入 / 下拉 / 数字框：24px 高，字号 12 */
+.el-dialog .el-input,
+.el-dialog .el-select,
+.el-dialog .el-input-number,
+.el-dialog .el-date-editor {
+  --el-input-height: 24px;
+  --el-component-size: 24px;
+  font-size: 12px;
+}
+.el-dialog .el-input__wrapper,
+.el-dialog .el-select__wrapper,
+.el-dialog .el-textarea__inner {
+  padding: 0 8px;
+  min-height: 24px;
+}
+.el-dialog .el-input__inner {
+  height: 24px;
+  font-size: 12px;
+  line-height: 24px;
+}
+.el-dialog .el-textarea__inner {
+  padding: 5px 8px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* 按钮同高，避免"输入框比按钮高一截"的错位感 */
+.el-dialog .el-button {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.el-dialog .el-button.is-circle {
+  width: 24px;
+  padding: 0;
+}
+
+/*
+ * 开关：EP 把高度写死成 32px，没有可调的变量，只能整体缩。
+ * transform-origin 靠左，右侧负 margin 把多出来的空档收掉，
+ * 否则后面那行说明文字会离它老远。
+ */
+.el-dialog .el-switch {
+  height: 24px;
+  transform: scale(0.75);
+  transform-origin: left center;
+  margin-right: -8px;
+}
+.el-dialog .el-checkbox,
+.el-dialog .el-radio {
+  height: 24px;
+  font-size: 12px;
+}
+
+/*
+ * 禁用 + 已勾选：Element 默认拿「文字禁用色」当底色，在暗色主题下几乎和背景一样，
+ * 看上去就像没勾 —— 表设计器里「主键」「自增」在编辑已有表时都是这个状态，
+ * 明明读回来是勾着的，却显示成空框，会让人以为数据没读对。
+ */
+.el-checkbox.is-disabled.is-checked .el-checkbox__inner {
+  background-color: var(--text-faint);
+  border-color: var(--text-faint);
+}
+.el-checkbox.is-disabled.is-checked .el-checkbox__inner::after {
+  border-color: var(--bg-panel);
+}
+
+.el-dialog__title,
+.el-form-item__label {
+  color: var(--text) !important;
+}
+
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  background-color: var(--field-bg) !important;
+  box-shadow: 0 0 0 1px var(--border) inset !important;
+}
+
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--accent) inset !important;
+}
+
+/*
+ * 表格里的日期 / 时间选择器不吃上面这套"统一字段外观"。
+ *
+ * 那一格本来就和 `.cell-edit` 一样是一枚裸输入框：没有底色、没有描边，
+ * 正在编辑的格子已经有选中框了。上面两条带 !important，普通的类选择器
+ * 压不住，只能在同一层级豁免 —— 详情栏里的那份外观由 `.dtf.detail-dtf`
+ * 用更高的特异性另行指定。
+ */
+.dtf .el-input__wrapper,
+.dtf .el-input__wrapper.is-focus {
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/*
+ * 下拉框悬停也要有反馈。
+ *
+ * 上面那条 box-shadow ... !important 把 EP 自带的 hover 描边一起盖掉了 ——
+ * 弹框里点下拉时，鼠标移上去一点动静都没有，像是没点中。
+ * 这里补一条比"静止态"亮一档的描边；focus 那条写在后面，仍然压得住它。
+ */
+.el-select__wrapper:hover:not(.is-disabled) {
+  box-shadow: 0 0 0 1px var(--accent-line) inset !important;
+}
+.el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--accent) inset !important;
+}
+
+.el-input__inner,
+.el-textarea__inner {
+  color: var(--text) !important;
+}
+
+/* 表单里的前缀/后缀图标跟着图标阶梯走，否则在小号字体里会显得过细 */
+.el-input__prefix .el-icon,
+.el-input__suffix .el-icon,
+.el-select__caret,
+.el-input__clear {
+  font-size: var(--icon-sm);
+}
+
+/* 数字输入框的上下按钮默认是浅色块，在深色主题里非常突兀 */
+.el-input-number.is-controls-right .el-input-number__increase,
+.el-input-number.is-controls-right .el-input-number__decrease {
+  background: var(--bg-elev) !important;
+  border-color: var(--border) !important;
+  color: var(--text-dim) !important;
+}
+.el-input-number.is-controls-right .el-input-number__increase:hover,
+.el-input-number.is-controls-right .el-input-number__decrease:hover {
+  color: var(--accent) !important;
+}
+
 .el-message-box,
 .el-message {
   border-color: var(--border) !important;
+}
+
+/*
+ * 轻提示（ElMessage）的深色底。
+ *
+ * Element Plus 只带一套浅色：error 的底是 --el-color-error-light-9(#fef0f0)，字是
+ * --el-color-error(#f56c6c)。我们没引入 EP 的 dark 变量（那套是靠 html.dark 生效的），
+ * 所以深色主题里那块淡粉底原样留着 —— 亮底配浅字，12px 等宽报错几乎看不见，
+ * 加载失败的提示糊成一小片粉。
+ *
+ * 这里按"面板色 + 语义色 12%"重配：底仍是暗的，但一眼分得出 error / success /
+ * warning / info；文字统一用正文色，语义交给图标和描边。浅色主题不动。
+ */
+:root[data-theme='dark'] .el-message {
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-pop);
+}
+:root[data-theme='dark'] .el-message--error {
+  background: color-mix(in srgb, var(--el-color-error) 12%, var(--bg-elev));
+  border-color: color-mix(in srgb, var(--el-color-error) 32%, var(--border)) !important;
+}
+:root[data-theme='dark'] .el-message--success {
+  background: color-mix(in srgb, var(--el-color-success) 12%, var(--bg-elev));
+  border-color: color-mix(in srgb, var(--el-color-success) 30%, var(--border)) !important;
+}
+:root[data-theme='dark'] .el-message--warning {
+  background: color-mix(in srgb, var(--el-color-warning) 12%, var(--bg-elev));
+  border-color: color-mix(in srgb, var(--el-color-warning) 30%, var(--border)) !important;
+}
+:root[data-theme='dark'] .el-message--info {
+  background: color-mix(in srgb, var(--el-color-info) 14%, var(--bg-elev));
+  border-color: color-mix(in srgb, var(--el-color-info) 30%, var(--border)) !important;
+}
+:root[data-theme='dark'] .el-message .el-message__content {
+  color: var(--text);
+}
+:root[data-theme='dark'] .el-message .el-message__closeBtn {
+  color: var(--text-faint);
+}
+:root[data-theme='dark'] .el-message .el-message__closeBtn:hover {
+  color: var(--text);
+}
+
+/* 弹窗式提示（tooltip）单独给一套反转色：提示气泡本来就该和当前主题反着来 */
+.el-popper.is-dark {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11.5px;
+  box-shadow: var(--shadow-pop);
+}
+.el-popper.is-dark .el-popper__arrow::before {
+  background: var(--bg-elev);
+  border-color: var(--border);
+}
+
+/*
+ * 原生 <select> 的选项列表。
+ *
+ * 收起态我们自己画（见 --chevron），但展开后那一串是系统控件：Windows 默认白底黑字，
+ * 深色主题里一展开就是一块刺眼的白。给 option 上色之后 Chromium 会按这里的颜色画。
+ */
+select option {
+  background: var(--bg-elev);
+  color: var(--text);
+}
+/*
+ * 展开列表里"当前这一项"的底色。
+ *
+ * 不给的话 Chromium 用系统强调色（Windows 上是那抹亮蓝），跟整个应用唯一的
+ * 选中语言 —— 左侧树那层淡青底 —— 完全不是一回事：一个是系统的蓝，一个是我们
+ * 自己的青。这里换成和 .el-tree-node.is-current 同一支色。
+ *
+ * 用 color-mix 调成实色而不是直接铺 --accent-soft：系统的浮层不保证先画底层，
+ * 半透明的色铺上去会被它自己的底色透出来，深浅两套主题下偏差很大。
+ */
+select option:checked {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-elev));
+  color: var(--accent);
+}
+
+/* ---------------------------------------------------------------- 下拉面板 *//*
+ * EP 的下拉是一套"网页控件"的规格：34px 行高、14px 字号、左右 20/32 的内边距、
+ * 选中项右侧钉一个 ✓、4px 圆角、阴影是它自己的浅灰。摆在 26px 行高的网格和
+ * 右键菜单（26px、8px 圆角、--shadow-pop）旁边，一眼就看得出不是一家人。
+ *
+ * 这里把浮层拉回应用自己的规格：底色/描边/圆角/阴影和 .ctx 右键菜单完全一致，
+ * 选项压到 26px、12px 字，选中态用"底色 + 强调色"而不是"加粗 + 打勾"。
+ */
+.el-select__popper.el-popper {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-pop);
+}
+.el-select__popper.el-popper .el-popper__arrow::before {
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+/* 列表四周留 4px：选项自己带圆角，悬停块才不会顶到面板边框上 */
+.el-select-dropdown__wrap {
+  max-height: 300px;
+}
+.el-select-dropdown__list {
+  padding: 4px;
+}
+.el-select-dropdown__item {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 26px;
+}
+.el-select-dropdown__item.is-hovering {
+  background: var(--bg-hover);
+}
+/*
+ * 选中项：底色 + 强调色文字。
+ *
+ * 底色取 --accent-soft（淡青），跟左侧树的选中态是同一支 —— 应用里"选中"只有
+ * 一种说法：淡青底 + 强调色字。原先用 --bg-active 是块中性灰蓝，同一屏里
+ * 见过树的选中和下拉的选中就会觉得是两套控件。
+ *
+ * EP 原本还在右侧钉一个 ✓（靠 ::after 的 mask 画），这里不要它 ——
+ * 应用自己的两处列表（右键菜单、全部标签）都只靠底色标当前项，
+ * 多出来的勾选符号会让下拉看起来比别处"高级一档"，反而是不统一。
+ */
+.el-select-dropdown__item.is-selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+  /* 500 而不是 EP 的 700：加粗会改变文字宽度，选项间看着会跳 */
+  font-weight: 500;
+}
+/* 版本差异的保险：某些 EP 版本会给选中项补一个勾选伪元素 */
+.el-select-dropdown__item.is-selected::after {
+  display: none;
+}
+.el-select-dropdown__empty {
+  padding: 8px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+/*
+ * 列类型下拉（表设计器里那一栏）。
+ *
+ * 规格照抄上面那套 select：底色/描边/圆角/阴影一致，选项 24px 行高、12px 字。
+ * EP 自带的 autocomplete 浮层是 34px 行高、14px 字、还带自己的 1px 描边，
+ * 摆在 26px 行高的字段网格里像从别的应用里抠出来的。
+ *
+ * 候选是数据库原样的类型名，不做分组也不带说明 —— 所以这里只剩一种行：
+ * 等宽的类型名，右边顶多在"自己敲的"那条后面挂一句提示。
+ */
+.type-pop.el-popper {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-pop);
+}
+.type-pop .el-autocomplete-suggestion {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.type-pop .el-autocomplete-suggestion__wrap {
+  max-height: 300px;
+  padding: 0;
+}
+.type-pop .el-autocomplete-suggestion__list {
+  padding: 4px;
+}
+.type-pop .el-autocomplete-suggestion__list li {
+  height: auto;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  line-height: normal;
+}
+.type-pop li.highlighted {
+  background: transparent;
+}
+.tp-row {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  line-height: 24px;
+  overflow: hidden;
+}
+.type-pop li.highlighted .tp-row {
+  background: var(--bg-hover);
+}
+.tp-val {
+  flex: none;
+  color: var(--text);
+  font-family: var(--font-mono);
+  /* 12px 而不是 11.5：等宽字体在小字号下笔画显粗，11.5 看着像加粗过 */
+  font-size: 12px;
+  white-space: nowrap;
+}
+.tp-lbl {
+  overflow: hidden;
+  /* 说明文字用 --text-dim 而不是 --text-faint：后者在两种主题下都偏淡，
+     一列扫下来只剩类型名能看清，说明等于没写 */
+  color: var(--text-dim);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  /* 允许被压缩，超长时出省略号；不给 min-width:0 的话 flex 项不会小于内容宽度，
+     结果是 .tp-row 的 overflow:hidden 直接硬裁掉后半截 */
+  min-width: 0;
+}
+/* "按 Enter 用这个"：只在候选里没有这条时出现，颜色压淡一点，别跟类型名抢 */
+.tp-hint {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+/* 当前值在列表里点一下强调色 —— 不然"我这列现在到底是什么类型"还得回头看输入框 */
+.tp-row.on .tp-val,
+.tp-row.custom .tp-val {
+  color: var(--accent);
+}
+
+
+/* DDL 执行中的按钮图标旋转（保存/创建/应用等，跨各编辑标签统一） */
+@keyframes thbd-spin { to { transform: rotate(360deg); } }
+.thbd-spin { animation: thbd-spin 1s linear infinite; }
+
+/* ============================================================================
+   设计器页签（对象设计器 / 表设计器 / 库表用户等属性对话框共用）
+   ----------------------------------------------------------------------------
+   一条底线 + 当前项 2px 强调色压在线上。条带不铺底色，跟内容同一层 ——
+   页签并排再多也不会像一块灰板压在上面；悬停时在格子里浮一层浅底，
+   选中靠"字重 + 底线上的亮点"定位。
+
+   （2026-11-24 上午曾按 Navicat 18 的方角页签改成灰条带 + 1px 细框，
+     用户看过实际界面后否掉了：一级/二级两条灰带叠在一起显得脏，
+     明确要回这一版。别再改回去。）
+
+   用法：
+     <div class="nv-tabs"><button class="nv-tab" :class="{ on: ... }">…</button></div>
+   顶格场景（外层已贴边、不吃对话框内边距）加 .flush；
+   嵌在面板里、上方还有内容的二级页签加 .inline。
+   ========================================================================== */
+.nv-tabs {
+  display: flex;
+  align-items: center;
+  flex: none;
+  box-sizing: border-box;
+  height: 32px;
+  /* 对话框内容区是 14px 内边距，这里用负边距把页签条顶到左右边框上 */
+  margin: 0 -14px 10px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.nv-tabs.flush {
+  /* 表设计器：外层 EditorFrame 用 flush，工具条下已经贴边 */
+  margin: 0;
+  padding: 0 6px;
+}
+.nv-tabs.inline {
+  height: 28px;
+  margin: 0 0 10px;
+  padding: 0;
+  gap: 4px;
+}
+.nv-tab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* 悬停只在格子中间浮一层浅色，不整格铺满 —— 铺满就又变成方块了 */
+.nv-tab::before {
+  content: '';
+  position: absolute;
+  inset: 6px 1px;
+  border-radius: 4px;
+  background: transparent;
+}
+.nv-tabs.inline .nv-tab {
+  height: 28px;
+}
+.nv-tab:hover {
+  color: var(--text);
+}
+.nv-tab:hover::before {
+  background: var(--hover-tint);
+}
+.nv-tab.on {
+  color: var(--text);
+  font-weight: 500;
+}
+/* 当前项：2px 强调色贴在底线上，往两侧各留 2px，不顶满格子 */
+.nv-tab.on::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  bottom: 0;
+  left: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+/* ============================================================================
+   加载失败提示（连接 / 展开节点时的异常）
+   ----------------------------------------------------------------------------
+   以前异常是树里的一行红字：`connect ECONNREFUSED 127.0.0.1:8001` 这种能折三四行，
+   28px 的行高放不下，挤满一屏还把后面的连接顶走。现在走右上角轻提示，第一行点明
+   哪一层失败，第二行起是原文 —— 等宽字体、保留换行、可选中复制；太长就在提示里滚。
+   ========================================================================== */
+.load-err-msg {
+  max-width: min(560px, 86vw);
+  align-items: flex-start;
+  padding: 10px 12px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.14);
+}
+.load-err-msg .el-message__icon {
+  margin-top: 1px;
+}
+.load-err-msg .el-message__content {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 30vh;
+  overflow: auto;
+  color: var(--text);
+  user-select: text;
 }

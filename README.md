@@ -47,6 +47,36 @@ pnpm icons        # 重新生成图标（纯 Node 实现，不依赖 sharp）
 1. **npm warn 刷屏** —— 用 pnpm 启动时它会把 `.npmrc` 的每个键导出成 `npm_config_*`，子进程里的 npm 不认识就挨个告警。现在整条链路直接调 `node_modules/.bin` 里的程序，没有 npm 参与。
 2. **`app.asar` 被占用导致打包中止** —— 先 `taskkill` 掉上次跑着的实例，删不掉旧 `win-unpacked` 时改到临时目录打包、打完把安装包拷回 `release/`，并点名是哪个文件卡着。
 
+## 发布
+
+发版方式跟 ThShell 一样：**打 tag 推上去，CI 全干**。
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+之后 GitHub Actions 会并行构建 Windows / macOS / Linux 三平台安装包，自动建 GitHub Release 上传附件，并生成 `latest.json` 补传进去。手动点 Actions → build-desktop → Run workflow 则只出 artifact、不发版。
+
+| 目标 | runner | 产物 |
+| --- | --- | --- |
+| Windows x64 | `windows-latest` | `ThBD-0.1.0-win-setup.exe` / `ThBD-0.1.0-win-portable.exe` |
+| macOS x64 + arm64 | `macos-15` | `ThBD-0.1.0-mac-x64.dmg` / `ThBD-0.1.0-mac-arm64.dmg` |
+| Linux x64 | `ubuntu-22.04` | `.AppImage` / `.deb` |
+
+配置集中在 `electron-builder.yml`，CI 在 `.github/workflows/build-desktop.yml`。几个踩过的坑：
+
+- **macOS 只能用 macOS 跑**：`dmg` 要 `hdiutil`，Windows 上跑不了；`macos-latest`（macOS 26）的 `hdiutil create -fs APFS` 稳定失败，所以钉在 `macos-15`。
+- **Linux 钉在 22.04**：产物 glibc 依赖更低，麒麟 / UOS 更容易跑。ThBD 不出 rpm，所以不用额外装 `rpmbuild`。
+- **没买签名证书**：安装包双击会弹 SmartScreen / Gatekeeper，属于未签名提示，不是病毒。
+- **Release 不能勾 Pre-release、仓库必须 public**：否则附件匿名下载会 404。
+
+`latest.json` 按 ThShell 的标准格式生成（sha256 + 大小 + 下载地址），但 ThBD 客户端目前还没有「检查更新」入口 —— 这个文件先备着，等接上更新逻辑即可直接用。本地手动生成：
+
+```bash
+pnpm dist:win
+node scripts/make-manifest.mjs --gh ElvisZhang0/ThDb --notes "修复了 xxx"
+```
+
 ## 结构
 
 ```

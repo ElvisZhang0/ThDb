@@ -33,6 +33,8 @@ npm-debug.log*
 pnpm-debug.log*
 *.tmp
 .tmp/
+# Vite 启动/构建中断时留下的临时配置（vite.config.mts.timestamp-*.mjs）
+*.timestamp-*.mjs
 
 # ---------- 环境变量 ----------
 .env
@@ -43,6 +45,24 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ---------- 调试探针（本地资产，不进发布仓库）----------
+# scripts/ 下几百个 *_probe.cjs / *_shot.cjs 是逐次验证界面和数据流用的探针，
+# 只对本地排查有用；连同它们的截图、临时目录、辅助脚本一起排除。
+# 正式脚本 build.mjs / dist.mjs / make-icons.mjs / test-sql.mjs /
+# make-manifest.mjs / e2e-structure.mjs 已单独跟踪，不受影响。
+scripts/*.cjs
+scripts/*-probe.mjs
+scripts/*-body.js
+scripts/*.py
+scripts/shots/
+scripts/.probe-ud/
+scripts/tour/
+
+# 一次性输出：探针截图 / 排查报告 / 临时日志
+shots/
+report/
+gl.out
 
 # ---------- 杂项 ----------
 coverage/

@@ -1,0 +1,154 @@
+name: build-desktop
+
+# 参照 ThShell 的发版方式：
+#   1. 手动点（Actions → build-desktop → Run workflow）—— 只出 artifact，不发版
+#   2. 打 tag（v0.1.0）—— 出三平台包 + 建 Release + 生成 latest.json 补传
+#
+# 发版只要一条命令：
+#   git tag v0.1.0 && git push origin v0.1.0
+# 之后 GitHub Release 就有可下载的安装包。
+#
+# 注意：latest.json 是按 ThShell 的标准格式生成的，但 ThBD 客户端目前
+# 还没有「检查更新」逻辑，所以这个文件先备着 —— 接上更新入口后即可用。
+# 前提：仓库是 public（private 的 Release 附件匿名下载 404），且不要勾 Pre-release。
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false        # 一个平台挂了别把其它平台的结果也丢掉
+      matrix:
+        include:
+          - name: Windows (x64)
+            os: windows-latest
+            args: --win --x64
+            artifact: ThBD-windows
+          # macos-latest（最新的 macOS 26）上 `hdiutil create -fs APFS` 稳定失败，
+          # electron-builder 只报 "unable to execute hdiutil"，重试也没用。
+          # macos-14 已被 GitHub 下线，退到 macos-15（ThShell 同款）。
+          - name: macOS (x64 + arm64)
+            os: macos-15
+            args: --mac --x64 --arm64
+            artifact: ThBD-macos
+          # Linux 原生构建。钉死 22.04：产物 glibc 依赖更低，
+          # 国产系统（麒麟 / UOS）更容易跑起来。ThBD 只出 AppImage + deb，
+          # 不出 rpm，所以不需要额外装 rpmbuild。
+          - name: Linux (AppImage / deb)
+            os: ubuntu-22.04
+            args: --linux AppImage deb
+            artifact: ThBD-linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # 前端 + 主进程一起构建（vue-tsc 顺带做类型检查，类型错就不出包）
+      - run: pnpm build
+
+      - name: 打包
+        id: pack
+        shell: bash
+        run: |
+          set -o pipefail
+          npx electron-builder ${{ matrix.args }} --publish never 2>&1 | tee "$RUNNER_TEMP/pack.log"
+        env:
+          # 没有签名证书：显式告诉 electron-builder 别去找钥匙串
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      # 失败时把日志用 ::error:: 吐成 annotation —— Actions 完整日志要登录才能看，
+      # annotation 走 check-runs API 匿名可读，是远程排查发版失败的通道。
+      - name: 失败诊断
+        if: failure() && steps.pack.outcome == 'failure'
+        shell: bash
+        run: |
+          LOG="$RUNNER_TEMP/pack.log"
+          echo "::error::pack.log 共 $(wc -l < "$LOG" 2>/dev/null || echo 0) 行"
+          grep -nEi "⨯|ERR_|error|failed|exit code|killed|signal|ENOSPC|ENOMEM" "$LOG" | tail -n 25 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          echo "::error::===== 末尾 20 行 ====="
+          tail -n 20 "$LOG" | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          # 只收成品，别把 unpacked 目录（几百个文件）一起传上去
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+      # 打了 tag 才挂 Release，手动跑只出 artifact
+      - name: 上传到 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          # 交给 GitHub 按 tag 之间的提交自动汇总，省得每次手写
+          generate_release_notes: true
+          files: |
+            release/*.exe
+            release/*.dmg
+            release/*.AppImage
+            release/*.deb
+
+  # 三个平台都打完之后，汇总生成 latest.json 补传上去。
+  manifest:
+    name: 生成 latest.json
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 把三个平台的产物平铺到 release/ —— make-manifest 按文件名判断平台和格式
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: 生成 latest.json
+        run: |
+          node scripts/make-manifest.mjs \
+            --gh "${{ github.repository }}" \
+            --out release/latest.json \
+            --notes "ThBD ${GITHUB_REF_NAME#v}"
+
+      - name: 补传到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${GITHUB_REF_NAME}" release/latest.json --clobber
+
+      # 把清单也留一份在 artifact 里，出问题时不用去翻 Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThBD-manifest
+          path: release/latest.json
+          retention-days: 30

@@ -1,19 +1,37 @@
 import { app, safeStorage } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AppConfig, ConnectionConfig } from '../types'
+import type { AppConfig, ConnectionConfig, QueryHistoryItem } from '../types'
+
+/**
+ * 执行历史最多留多少条。
+ *
+ * 这不是"设大点更好"的东西：每次执行都会整份配置重写一遍，历史攒到几千条时
+ * 一次查询就要序列化几 MB 的 JSON，而它唯一的作用是回看最近跑过的 SQL。
+ * 200 条够翻一阵子，代价恒定。
+ */
+const MAX_QUERY_HISTORY = 200
 
 const DEFAULT_CONFIG: AppConfig = {
-  groups: [{ id: 'default', name: '默认分组' }],
   connections: [],
   settings: {
     theme: 'dark',
     fontSize: 13,
-    // 1000 行足够看，又不至于把 200MB 的结果塞进 IPC 卡死渲染进程
-    maxRows: 1000,
-    runOnEnter: false
+    runOnEnter: false,
+    // 空串代表"用户还没填过"，第一次选天地图底图时会弹框要
+    tdtKey: '',
+    snippets: [],
+    queryHistory: []
   }
 }
+
+/**
+ * 已经从设置里拿掉的项。
+ *
+ * 老配置文件里还留着 `maxRows` / `mapLimit`，加载时剔掉、保存时不再写回 ——
+ * 否则这两个键会跟着配置一直漂下去，将来有人再读到会以为还有这个开关。
+ */
+const RETIRED_SETTINGS = ['maxRows', 'mapLimit'] as const
 
 /**
  * 配置文件落在 userData 目录，不跟随安装目录，卸载重装不丢。
@@ -33,6 +51,14 @@ export class ConfigStore {
 
   get path(): string {
     return this.filePath
+  }
+
+  /** 剔掉已经从设置里拿掉的键（老配置文件会带过来），见 RETIRED_SETTINGS */
+  private pruneSettings(settings: AppConfig['settings']): AppConfig['settings'] {
+    const out: Record<string, unknown> = { ...settings }
+    for (const k of RETIRED_SETTINGS) delete out[k]
+    // 剥完还是同一个 settings 对象，只是少了那几个键 —— 断言不可避，键名是常量
+    return out as unknown as AppConfig['settings']
   }
 
   private encrypt(plain?: string): string | undefined {
@@ -71,9 +97,8 @@ export class ConfigStore {
       if (fs.existsSync(this.filePath)) {
         const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf-8')) as AppConfig
         config = {
-          groups: raw.groups?.length ? raw.groups : DEFAULT_CONFIG.groups,
           connections: Array.isArray(raw.connections) ? raw.connections : [],
-          settings: { ...DEFAULT_CONFIG.settings, ...(raw.settings ?? {}) }
+          settings: this.pruneSettings({ ...DEFAULT_CONFIG.settings, ...(raw.settings ?? {}) })
         }
       }
     } catch (err) {
@@ -85,22 +110,82 @@ export class ConfigStore {
         /* ignore */
       }
     }
-    config.connections = config.connections.map((c) => ({
-      ...c,
-      password: this.decrypt(c.password)
-    }))
+    // 渲染层写历史时会裁到 200 条，但配置也可能被手工改过 / 从旧版本带过来。
+    // 在入口再兜一次底，保证不管怎么来的数据都不会无限涨下去。
+    if (config.settings.queryHistory?.length) {
+      const h = config.settings.queryHistory as QueryHistoryItem[]
+      config.settings.queryHistory = h.slice(0, MAX_QUERY_HISTORY)
+    }
+    config.connections = config.connections.map((c) => {
+      // 分组功能已经删了，老配置里那条 groupId 顺手清掉 ——
+      // 留着的话每次存盘又会写回去，成了一个永远清不掉的孤儿字段
+      const { groupId: _legacy, ...rest } = c as ConnectionConfig & { groupId?: string }
+      // HTTP 页的「验证 / 代理」各有自己的密码，跟主密码 / SSH 密码一样加密落盘、
+      // 读到内存再解密。老配置没有 http 字段时保持原样。
+      const http = rest.http
+        ? {
+            ...rest.http,
+            auth: { ...rest.http.auth, password: this.decrypt(rest.http.auth?.password) },
+            proxy: { ...rest.http.proxy, password: this.decrypt(rest.http.proxy?.password) }
+          }
+        : undefined
+      return {
+        ...rest,
+        password: this.decrypt(rest.password),
+        // MySQL SSL 页的「指定密码」也是口令，跟随主 Save password 解密
+        sslPassword: this.decrypt(rest.sslPassword),
+        ...(http ? { http } : {})
+      }
+    })
     this.cache = config
     return config
   }
 
   save(config: AppConfig): void {
+    // 落盘再裁一次：调用方（渲染进程）万一漏裁，磁盘上也不会攒出一条无限长的数组
+    const settings: AppConfig['settings'] = config.settings.queryHistory?.length
+      ? {
+          ...config.settings,
+          queryHistory: config.settings.queryHistory.slice(0, MAX_QUERY_HISTORY)
+        }
+      : config.settings
     const toDisk: AppConfig = {
-      groups: config.groups,
-      connections: config.connections.map((c: ConnectionConfig) => ({
-        ...c,
-        password: this.encrypt(c.password)
-      })),
-      settings: config.settings
+      connections: config.connections.map((c: ConnectionConfig) => {
+        // Navicat 的「Save password」：取消勾选时不把口令写到磁盘，
+        // 下次打开连接要重新输。老连接没这个字段，按 true（照旧保存）处理。
+        const keepPwd = c.savePassword !== false
+        const ssh = c.ssh
+          ? {
+              ...c.ssh,
+              // SSH 页也有自己的 Save password；没勾就只留内存、不落盘
+              password: c.ssh.savePassword === false ? undefined : this.encrypt(c.ssh.password)
+            }
+          : undefined
+        // HTTP 页「验证 / 代理」的密码各按自己的 Save password 决定落不落盘
+        const http = c.http
+          ? {
+              ...c.http,
+              auth: {
+                ...c.http.auth,
+                password:
+                  c.http.auth.savePassword === false ? undefined : this.encrypt(c.http.auth.password)
+              },
+              proxy: {
+                ...c.http.proxy,
+                password:
+                  c.http.proxy.savePassword === false ? undefined : this.encrypt(c.http.proxy.password)
+              }
+            }
+          : undefined
+        return {
+          ...c,
+          password: keepPwd ? this.encrypt(c.password) : undefined,
+          sslPassword: keepPwd ? this.encrypt(c.sslPassword) : undefined,
+          ...(ssh ? { ssh } : {}),
+          ...(http ? { http } : {})
+        }
+      }),
+      settings: this.pruneSettings(settings)
     }
     // 先写临时文件再 rename：写一半断电的话，配置文件不会变成半截 JSON
     const tmp = this.filePath + '.tmp'
@@ -116,7 +201,21 @@ export class ConfigStore {
     return JSON.stringify(
       {
         ...config,
-        connections: config.connections.map((c) => ({ ...c, password: undefined }))
+        // 天地图 Key 跟域名白名单绑定，换个环境基本没用；顺带也别把别人的凭证发出去
+        settings: { ...config.settings, tdtKey: '' },
+        connections: config.connections.map((c) => ({
+          ...c,
+          password: undefined,
+          sslPassword: undefined,
+          ssh: c.ssh ? { ...c.ssh, password: undefined } : undefined,
+          http: c.http
+            ? {
+                ...c.http,
+                auth: { ...c.http.auth, password: undefined },
+                proxy: { ...c.http.proxy, password: undefined }
+              }
+            : undefined
+        }))
       },
       null,
       2
