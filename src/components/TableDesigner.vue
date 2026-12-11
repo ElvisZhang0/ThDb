@@ -1083,16 +1083,30 @@ const IMPLICIT_BITS: Record<string, string> = {
   serial: '32',
   serial4: '32',
   bigserial: '64',
-  serial8: '64'
+  serial8: '64',
+  /*
+   * 浮点的这一格不是"位数"而是精度：Navicat 的 float4 写 24、float8 写 53
+   * （实际是 IEEE 单/双精度的有效二进制位）。此前没列进来，`real` 落到末尾
+   * 默认分支显示 0 —— 跟 Navicat 对不上。这个值只显示，绝不进 DDL：
+   * `real(24)` / `float4(24)` 在 PG 里都是非法写法。
+   */
+  real: '24',
+  float4: '24',
+  'double precision': '53',
+  float8: '53'
 }
 
 /** 真正可以带长度 / 精度参数的类型：这些长度格保持可编辑 */
+/*
+ * `float` 后面排除 4/8：`float4` / `float8` 是 PG 简写，不能跟括号参数；
+ * MySQL 的 `float(10,2)` 仍然要能改，所以不能整段拿掉 `float`。
+ */
 const ARG_TYPES_RE =
-  /^(character varying|varchar|varchar2|nvarchar|nvarchar2|character|char|bpchar|nchar|numeric|decimal|dec|number|bit|bit varying|varbit|timestamp|time|interval|binary|varbinary|float)/
+  /^(character varying|varchar|varchar2|nvarchar|nvarchar2|character|char|bpchar|nchar|numeric|decimal|dec|number|bit|bit varying|varbit|timestamp|time|interval|binary|varbinary|float(?!4|8))/
 
 /** 已知不带参数的类型：格子里只显示固有值，改也没意义 */
 const NO_ARG_TYPES_RE =
-  /^(tinyint|int1|smallint|int2|mediumint|int3|integer|int|int4|bigint|int8|smallserial|serial2|serial|serial4|bigserial|serial8|json|jsonb|text|citext|bytea|boolean|bool|date|uuid|xml|inet|cidr|macaddr|money|name|tsvector|tsquery|point|line|lseg|box|path|polygon|circle)/
+  /^(tinyint|int1|smallint|int2|mediumint|int3|integer|int|int4|bigint|int8|smallserial|serial2|serial|serial4|bigserial|serial8|real|float4|float8|double precision|json|jsonb|text|citext|bytea|boolean|bool|date|uuid|xml|inet|cidr|macaddr|money|name|tsvector|tsquery|point|line|lseg|box|path|polygon|circle)/
 
 /** 类型固有的一对（长度, 小数点）。返回空串 = 这个类型"不限"，那格继续显示 — */
 function implicitArgs(base: string): [string, string] {
@@ -3171,7 +3185,17 @@ watch(tab, async () => {
             </el-checkbox>
           </div>
         </template>
-        <div v-if="hasAuto && selColRef.generated === undefined" class="prow">
+        <!--
+          PG / 金仓的 IDENTITY 标签本身就写着「自增主键」：不是主键的列压根不给这一行，
+          而不是灰着摆在那让人以为漏勾了（Navicat 的做法：属性区只列当前列能设的项）。
+          MySQL / 达梦的自增不要求主键（AUTO_INCREMENT 只要有索引、达梦 IDENTITY 独立），
+          所以那边照常显示，能不能勾仍由 autoDisabled 决定。
+          已有 identity 列即使不是主键也不在这里露出，但驱动读回的值保留，不会被误改。
+        -->
+        <div
+          v-if="hasAuto && selColRef.generated === undefined && (!isPg || selColRef.primaryKey)"
+          class="prow"
+        >
           <span class="k">自增:</span>
           <el-checkbox
             v-model="selColRef.autoIncrement"

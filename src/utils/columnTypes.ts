@@ -235,7 +235,17 @@ export function mergeTypeNames(kind: DbKind, fromDb: string[]): string[] {
   if (kind !== 'postgres' && kind !== 'kingbase') return base
   const seen = new Set(base)
   const out = [...base]
-  for (const name of [...Object.keys(PG_ALIAS_OF), ...PG_SERIAL_NAMES]) {
+  /*
+   * 后端现在把规范名映射成 Navicat 别名再给下来（`integer` → `int4`），
+   * 所以别名已经在 base 里了。这里再把**规范名**补回候选：两种写法是
+   * 同一个类型、写进 DDL 都合法，老用户习惯敲 `integer` / `character varying`
+   * 不该因为显示对齐就被断掉。
+   */
+  for (const name of [
+    ...Object.keys(PG_ALIAS_OF),
+    ...Object.values(PG_ALIAS_OF),
+    ...PG_SERIAL_NAMES
+  ]) {
     if (seen.has(name)) continue
     seen.add(name)
     out.push(name)

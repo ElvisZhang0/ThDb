@@ -10,6 +10,9 @@ files:
   - dist/**/*
   - dist-electron/**/*
   - resources/**/*
+  # 窗口图标：main.ts 里 BrowserWindow.icon 指向 app.asar/build/icon.ico，
+  # 不列进来的话打包后取不到，本地和打包的窗口图标会不一致
+  - build/icon.ico
 
 # 数据库驱动必须留在 asar 外面。
 # 原因不是"原生 .node dlopen 不了"（dmdb 的 .node 确实需要），

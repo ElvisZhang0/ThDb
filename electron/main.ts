@@ -186,6 +186,15 @@ function createWindow(): void {
      * 底色对齐之后，show 前后的像素是同一个颜色，没有可感知的切换。
      */
     backgroundColor: store.load().settings.theme === 'light' ? UI_BG.light : UI_BG.dark,
+    /*
+     * 窗口 / 任务栏图标必须显式给。
+     * 不给的话：打包后 Windows 从 ThBD.exe 里拿到 electron-builder 塞进去的新图标，
+     * 但本地跑 `electron .` 时 exe 是 node_modules 里的 electron.exe ——
+     * 标题栏和任务栏就变成 Electron 的默认原子图标（看起来像"图标没换"）。
+     * 打包后 __dirname = app.asar/dist-electron，../build/icon.ico 也在包里
+     * （见 electron-builder.yml 的 files），所以开发和打包两条路都能取到。
+     */
+    icon: path.join(__dirname, '../build/icon.ico'),
     // 数据库工具用系统原生标题栏：窗口要能被拖到副屏、能双击最大化，
     // 自绘标题栏在这些系统行为上永远差一口气
     autoHideMenuBar: true,

@@ -70,6 +70,50 @@ const GEOM_SRIDS_USED_SQL = `select s.srid::text as srid,
    order by s.srid`
 
 /**
+ * PG / 金仓目录里的规范类型名 → Navicat 字段页显示的名字。
+ *
+ * `format_type()` 回的是 SQL 标准写法（`integer` / `character varying(255)` /
+ * `timestamp(6) with time zone`），Navicat 显示的是 parser 简写（`int4` /
+ * `varchar(255)` / `timestamptz(6)`）。**这是同一个类型，不是两种类型** ——
+ * parser 在 CREATE TABLE 时会把简写展开成规范名，落库后读回来又是规范名。
+ *
+ * 放在后端而不是界面里做，是为了让"读回来 → 显示在下拉 → 选中 → 写进 DDL"
+ * 闭环：列类型串、下拉候选、DDL 用的都是同一套名字。简写本身是合法 DDL
+ * （`int4` / `varchar` / `timestamptz(6)` 都能直接建列），所以存回去不用担心。
+ *
+ * 处理三种形状：`integer`、`varchar(255)` 这种带参数的、以及 `integer[]` 数组。
+ * 参数尾巴原样保留，数组后缀不动；认不出的类型（域 / 枚举 / 扩展类型）原样返回。
+ */
+const PG_NAVICAT_ALIAS: Record<string, string> = {
+  smallint: 'int2',
+  integer: 'int4',
+  bigint: 'int8',
+  real: 'float4',
+  'double precision': 'float8',
+  boolean: 'bool',
+  'character varying': 'varchar',
+  'character': 'char',
+  'timestamp with time zone': 'timestamptz',
+  'timestamp without time zone': 'timestamp',
+  'time with time zone': 'timetz',
+  'time without time zone': 'time',
+  'bit varying': 'varbit'
+}
+
+function navicatPgType(raw: string): string {
+  if (!raw) return raw
+  const arr = /(?:\[\])+$/.exec(raw)?.[0] ?? ''
+  let s = arr ? raw.slice(0, raw.length - arr.length) : raw
+  /* `timestamp(6) with time zone`：括号夹在类型名中间，先挪到末尾再拆 */
+  const mid = /^([^(]+)\(([^()]*)\)\s*((?:with|without) time zone)$/i.exec(s)
+  if (mid) s = `${mid[1].trim()} ${mid[3].trim()}(${mid[2]})`
+  const m = /^([^(]+?)(\(([^()]*)\))?$/.exec(s.trim())
+  if (!m) return raw
+  const name = m[1].trim().toLowerCase()
+  return (PG_NAVICAT_ALIAS[name] ?? m[1].trim()) + (m[2] ?? '') + arr
+}
+
+/**
  * 从 `pg_get_indexdef` 里挖出括号里那一段（列或表达式）。
  *
  * 为什么不直接用 indkey 取列名：表达式索引（`lower(name)`）在 indkey 里是 0，
@@ -728,13 +772,13 @@ export class PostgresDriver implements DbDriver {
     )
     return r.rows.map((x) => ({
       name: x.name,
-      dataType: x.data_type,
+      dataType: navicatPgType(x.data_type),
       nullable: x.nullable,
       primaryKey: x.pk,
       defaultValue: x.default_value ?? undefined,
       comment: x.comment ?? undefined,
       collation: x.collation ?? undefined,
-      virtualType: x.virtual_type ?? undefined,
+      virtualType: x.virtual_type ? navicatPgType(x.virtual_type) : undefined,
       // identity 列没有 pg_attrdef（default_value 为空），自增全靠这一位
       autoIncrement: !!x.identity
     }))
@@ -833,7 +877,8 @@ export class PostgresDriver implements DbDriver {
     return {
       collations: coll.rows.map((r) => r.collname),
       types: types.rows.map((r) => r.typname),
-      columnTypes: colTypes.rows.map((r) => r.name),
+      /* 下拉候选跟列类型用同一套名字，否则读回来的 `int4` 在清单里找不到自己 */
+      columnTypes: [...new Set(colTypes.rows.map((r) => navicatPgType(r.name)))],
       geomTypes,
       geomSrids
     }
