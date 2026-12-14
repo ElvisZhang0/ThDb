@@ -242,6 +242,13 @@ export interface EditorTarget {
     | 'mongoIndex'
     /** MongoDB 的聚合管道编辑器（树上的「管道」收藏） */
     | 'mongoPipeline'
+    /**
+     * Elasticsearch 的 DSL 工作台：查询体编辑 + hits 表格 + 聚合树 + 文档增删改。
+     * 没有 SQL，新建查询直接落到这里，和 MongoDB 的管道编辑器一个待遇。
+     */
+    | 'esWorkbench'
+    /** Elasticsearch 的索引设计器：settings / mappings，新建与编辑共用 */
+    | 'esIndex'
   /** form=table：有值 = 编辑这张表，无值 = 新建 */
   table?: string
   /** form=object：序列 / 类型 / 触发器 */
@@ -407,6 +414,15 @@ export const useAppStore = defineStore('app', () => {
   /** connectionId → 会话。允许多条连接同时开着，一次只"激活"一条 */
   const open = ref<Record<string, OpenConn>>({})
   const activeId = ref('')
+
+  /**
+   * 最近一次连接失败的信号（带 id + 时间戳，重复失败同一条也会变）。
+   *
+   * 连接失败不同于断开：它从不进 open，树那边盯着 open 的 watch 收不到任何动静，
+   * 于是展开态和上一次的旧快照留在原地 —— 看着像连着，其实是死的。
+   * 树监听到这个信号就把对应连接收起来、丢掉旧子树。
+   */
+  const connFailed = ref<{ id: string; at: number } | null>(null)
 
   /**
    * 打开着的标签，数组顺序就是标签栏顺序。
@@ -855,6 +871,10 @@ export const useAppStore = defineStore('app', () => {
       redisAuth: 'None',
       redisConnectTimeoutMs: 0,
       redisConnectTimeoutOn: false,
+      // Elasticsearch 常规页
+      esAuth: 'none',
+      esApiKeyId: '',
+      esApiKeySecret: '',
       http: {
         enabled: false,
         tunnelUrl: '',
@@ -937,7 +957,14 @@ export const useAppStore = defineStore('app', () => {
     const task = (async () => {
       // cfg 可能来自 store.config.connections（reactive Proxy），直接过 IPC 会抛
       // "An object could not be cloned."，先做深拷贝成纯数据再发
-      const session = await window.api.conn.open(toPlain(cfg))
+      let session: OpenConn['info']
+      try {
+        session = await window.api.conn.open(toPlain(cfg))
+      } catch (err) {
+        // 只在「真的连不上」时发信号：存盘失败之类不该把好端端展开的树收掉
+        connFailed.value = { id: cfg.id, at: Date.now() }
+        throw err
+      }
       open.value[cfg.id] = {
         info: session,
         // Redis 的库名统一成序号（db3 → 3），跟树里列出的名字保持一致
@@ -1339,6 +1366,36 @@ export const useAppStore = defineStore('app', () => {
         editor: { form: 'mongoPipeline' }
       })
     }
+    /*
+     * Elasticsearch 没有 SQL：见下面分支（查询标签，抬头是 索引 / 方法）。
+     * 从索引节点带过来的 database/schema 在这里不用 —— ES 没有库/模式两层，
+     * 目标索引由标签自己的索引下拉选，避免把标签位置串当成索引名。
+     */
+    if (cfg?.kind === 'elasticsearch') {
+      /*
+       * ES 没有 SQL：新建查询给一个「索引 + 方法 + 请求体」的查询标签 ——
+       * 跟关系库查询标签同一副骨架（连接下拉 + 执行），只是把库 / 模式换成了
+       * 索引 / 方法。索引级的活（文档增删改查、聚合、映射）仍然从左侧索引节点
+       * 双击进工作台：那是"在某张表上干活"，和"开一个查询"是两件事。
+       *
+       * 这里不再返回 openEditorTab 的工作台标签：用户点的是「新建查询」，
+       * 期望看到的就是一个查询标签（也能像别的标签一样切换连接、关掉重开）。
+       */
+      const tab = makeTab({
+        kind: 'query',
+        connId,
+        title: nextQueryTitle(),
+        subtitle: ''
+      })
+      tabs.value.push(tab)
+      activateTab(tab.id)
+      if (connId) {
+        void ensureConn(connId).catch((err) => {
+          tab.error = plainError(err)
+        })
+      }
+      return tab
+    }
     const tab = makeTab({
       kind: 'query',
       // 连不上也记住这条连接是"想连的那条"：上方下拉切换、重试都从它出发
@@ -1443,28 +1500,6 @@ export const useAppStore = defineStore('app', () => {
   function closeAllTabs(): void {
     tabs.value = []
     activeTabId.value = ''
-  }
-
-  /**
-   * 把一个查询标签复制成新的。
-   *
-   * SQL 很长、要分叉试两种写法时最省事：内容照抄，结果不带 ——
-   * 带着旧结果的新标签很容易被当成"这段 SQL 已经跑过了"。
-   */
-  function duplicateQueryTab(id: string): void {
-    const src = tabs.value.find((t) => t.id === id)
-    if (!src || src.kind !== 'query') return
-    const tab = makeTab({
-      kind: 'query',
-      connId: src.connId,
-      title: nextQueryTitle(),
-      subtitle: src.subtitle,
-      database: src.database,
-      schema: src.schema,
-      sql: src.sql
-    })
-    tabs.value.push(tab)
-    activateTab(tab.id)
   }
 
   /**
@@ -1596,6 +1631,8 @@ export const useAppStore = defineStore('app', () => {
     if (e.form === 'user' || e.form === 'tablespace' || e.form === 'filegroup') return !e.name
     // 扩展管理：每次打开都从服务端重新读目录，本就没有草稿，一律当新表单
     if (e.form === 'extension') return true
+    // ES 索引设计器：带 name = 编辑那个索引；不带 = 新建，每次干净
+    if (e.form === 'esIndex') return !e.name
     // 连接：编辑某条 = 同一份草稿（re 点只回到那张）；新建 = 每次给一张空表
     if (e.form === 'connection') return !e.name
     return false
@@ -3138,6 +3175,7 @@ export const useAppStore = defineStore('app', () => {
     result,
     running,
     lastError,
+    connFailed,
     init,
     setTheme,
     setTdtKey,
@@ -3169,7 +3207,6 @@ export const useAppStore = defineStore('app', () => {
     closeOtherTabs,
     closeTabsToRight,
     closeAllTabs,
-    duplicateQueryTab,
     openSourceTab,
     saveSourceTab,
     openEditorTab,

@@ -11,7 +11,8 @@ import type {
   CreateFilegroupInput,
   CreateTablespaceInput,
   CreateUserInput,
-  DdlOp
+  DdlOp,
+  EsApiKind
 } from '../electron/types'
 import { KIND_LABEL } from '../electron/types'
 import { useAppStore } from './stores/app'
@@ -31,6 +32,8 @@ import MongoDocuments from './components/MongoDocuments.vue'
 import MongoIndexes from './components/MongoIndexes.vue'
 import MongoPipeline from './components/MongoPipeline.vue'
 import MongoUserDialog from './components/MongoUserDialog.vue'
+import EsWorkbench from './components/EsWorkbench.vue'
+import EsIndexDesigner from './components/EsIndexDesigner.vue'
 import ObjectEditor from './components/ObjectEditor.vue'
 import ObjectDialog from './components/ObjectDialog.vue'
 import DatabaseDialog from './components/DatabaseDialog.vue'
@@ -207,7 +210,74 @@ const canPickSchema = computed(
  * 驱动里的 `useDatabase()` 诚实返回 false。给它留着下拉等于挖个坑 —— 选完只弹一句
  * 「切换数据库失败」，值还填不上去。切库在 Oracle 里是改连接配置的事，不是会话里点一下。
  */
-const canPickDatabase = computed(() => activeKind.value !== 'oracle')
+const canPickDatabase = computed(
+  () => activeKind.value !== 'oracle' && activeKind.value !== 'elasticsearch'
+)
+
+/* --------------------------------------------------- Elasticsearch 查询标签 */
+
+/**
+ * 当前查询标签是不是落在一个 ES 连接上。
+ *
+ * ES 没有 SQL：抬头那两个下拉（库 / 模式）在这儿是错的东西，
+ * 编辑器里敲 SQL 也只会得到一句 ES 的解析错误。这类标签整块换成
+ * 「索引 + 方法 + 请求体」，跟关系库查询标签共用同一副骨架（连接下拉 + 执行）。
+ */
+const isEsTab = computed(() => showEditor.value && activeKind.value === 'elasticsearch')
+
+/** 嵌在标签里的工作台实例：执行按钮和 Ctrl+Enter 都要能驱动它 */
+const esPaneRef = ref<InstanceType<typeof EsWorkbench> | null>(null)
+
+/**
+ * 每个标签自己的「索引 / 方法」选择。
+ *
+ * 存在这里而不是标签对象上：这是纯粹的界面状态，不该跟着标签一起存盘；
+ * 但也不能用一个全局 ref —— 两个 ES 标签来回切，选中的索引会互相覆盖。
+ */
+const esSel = ref<Record<string, { index: string; api: EsApiKind; body: string }>>({})
+/** 新标签的默认请求体：跟工作台里那份一样，match_all + 有意义的 size */
+const ES_BODY_DEFAULT = '{\n  "query": { "match_all": {} },\n  "size": 50\n}'
+const esSelNow = computed(() => {
+  const id = store.activeTab?.id ?? ''
+  return (
+    esSel.value[id] ?? { index: '', api: 'search' as EsApiKind, body: ES_BODY_DEFAULT }
+  )
+})
+function setEsSel(patch: Partial<{ index: string; api: EsApiKind; body: string }>): void {
+  const id = store.activeTab?.id
+  if (!id) return
+  esSel.value = { ...esSel.value, [id]: { ...esSelNow.value, ...patch } }
+}
+
+/** 索引候选：只留名字（跟工作台同一个口径，上万索引时省内存也省 IPC） */
+const esIndexNames = ref<string[]>([])
+const esIndexConn = ref('')
+const esIndexOptions = computed(() => esIndexNames.value.map((n) => ({ label: n, value: n })))
+
+const ES_API_OPTIONS: Array<{ value: EsApiKind; label: string }> = [
+  { value: 'search', label: '搜索 · _search' },
+  { value: 'count', label: '计数 · _count' },
+  { value: 'updateByQuery', label: '条件更新 · _update_by_query' },
+  { value: 'deleteByQuery', label: '条件删除 · _delete_by_query' },
+  { value: 'createDoc', label: '新增文档 · _doc' }
+]
+
+/** 切到 ES 标签时把索引列表拉一次；同一条连接只拉一次 */
+watch(
+  () => (isEsTab.value ? store.activeTab?.connId ?? '' : ''),
+  async (connId) => {
+    if (!connId || esIndexConn.value === connId) return
+    try {
+      const list = await store.withSid(connId, (sid) => window.api.db.esIndices(sid))
+      esIndexNames.value = list.map((i) => i.name)
+      esIndexConn.value = connId
+    } catch {
+      // 列表只是候选：拉不到就退化成手输（下拉开了 allow-create）
+      esIndexNames.value = []
+    }
+  },
+  { immediate: true }
+)
 
 onMounted(async () => {
   /*
@@ -676,6 +746,15 @@ function onEditorNotice(msg: string, ok: boolean): void {
 }
 
 async function doRun(sqlOverride?: string): Promise<void> {
+  /*
+   * ES 标签：执行的是请求体，不是 SQL。交给嵌进来的工作台 ——
+   * 请求体、索引、方法都在它那儿，这里只是个按钮。
+   */
+  if (isEsTab.value) {
+    // search 而不是 run：它还会重置分页、顺手把当前索引的字段类型拉一遍
+    void esPaneRef.value?.search()
+    return
+  }
   const tab = store.activeTab
   if (tab?.kind !== 'query') {
     ElMessage.warning('先点「创建查询」，在查询标签里执行 SQL')
@@ -1227,7 +1306,6 @@ async function doImport(): Promise<void> {
           @close-others="store.closeOtherTabs"
           @close-right="store.closeTabsToRight"
           @close-all="store.closeAllTabs"
-          @duplicate="store.duplicateQueryTab"
           @new-query="createQuery"
           @settings="settingsOpen = true"
           @about="aboutOpen = true"
@@ -1279,9 +1357,23 @@ async function doImport(): Promise<void> {
             :collection="editorTab.editor.table ?? ''"
             @close="closeEditorTab(editorTab.id)"
           />
+          <EsWorkbench
+            v-else-if="editorTab.editor?.form === 'esWorkbench'"
+            :key="editorKey"
+            :conn-id="editorTab.connId"
+            :table="editorTab.editor.table ?? ''"
+            @close="closeEditorTab(editorTab.id)"
+          />
+          <EsIndexDesigner
+            v-else-if="editorTab.editor?.form === 'esIndex'"
+            :key="editorKey"
+            :conn-id="editorTab.connId"
+            :name="editorTab.editor.name ?? ''"
+            @close="closeEditorTab(editorTab.id)"
+          />
           <TableDesigner
             v-else-if="editorTab.editor?.form === 'table'"
-            :key="editorKey"
+            pnp:key="editorKey"
             :model-value="true"
             :kind="editorTab.dbKind"
             :conn-id="editorTab.connId"
@@ -1424,7 +1516,12 @@ async function doImport(): Promise<void> {
         </template>
 
         <!-- SQL 编辑区：只有点过「创建查询」才出现 -->
-        <div v-else-if="showEditor" class="editor-area" :style="{ height: editorH + 'px' }">
+        <div
+          v-else-if="showEditor"
+          class="editor-area"
+          :class="{ 'es-mode': isEsTab }"
+          :style="isEsTab ? undefined : { height: editorH + 'px' }"
+        >
           <!--
             编辑器头：连接 / 库 / 模式 + 美化 / 执行 / 停止。
             这三个下拉是"我现在在哪儿写 SQL"的唯一答案，所以贴着代码放，
@@ -1469,8 +1566,37 @@ async function doImport(): Promise<void> {
               </el-option>
             </el-select>
 
+            <!--
+              Elasticsearch：没有库 / 模式这两层，换成「索引 + 方法」。
+              两个都不必填 —— 索引留空 = 跨索引查（_search / _count），
+              方法留空/默认 = 搜索。方法决定发出去的端点，路径会写在下面提示行上。
+            -->
+            <template v-if="isEsTab">
+              <span class="pick-lb">索引</span>
+              <!-- 虚拟列表：ES 集群上万个索引，普通 el-select 每个 option 都是实例，会卡死 -->
+              <el-select-v2
+                :model-value="esSelNow.index"
+                class="pick es-idx"
+                size="small"
+                :options="esIndexOptions"
+                filterable
+                allow-create
+                clearable
+                placeholder="全部索引"
+                @update:model-value="setEsSel({ index: $event ?? '' })"
+              />
+              <el-select
+                :model-value="esSelNow.api"
+                class="pick es-api"
+                size="small"
+                @update:model-value="setEsSel({ api: $event as EsApiKind })"
+              >
+                <el-option v-for="o in ES_API_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+              </el-select>
+            </template>
+
             <el-select
-              v-if="canPickDatabase"
+              v-if="!isEsTab && canPickDatabase"
               :model-value="pickDbValue"
               class="pick"
               size="small"
@@ -1494,7 +1620,7 @@ async function doImport(): Promise<void> {
               留着禁用状态也不好：它会占宽度、还让人以为哪里没点对。
             -->
             <el-select
-              v-if="canPickSchema"
+              v-if="!isEsTab && canPickSchema"
               :model-value="pickSchemaValue"
               class="pick sch"
               size="small"
@@ -1524,7 +1650,7 @@ async function doImport(): Promise<void> {
               Redis 命令没有方言可排版，直接不渲染。
             -->
             <button
-              v-if="activeKind !== 'redis'"
+              v-if="!isEsTab && activeKind !== 'redis'"
               class="act fmt"
               :disabled="store.running"
               title="格式化 SQL（Alt + Shift + F）；选中一段则只格式化选中的部分"
@@ -1548,9 +1674,11 @@ async function doImport(): Promise<void> {
               class="act primary"
               :disabled="store.running"
               :title="
-                activeKind === 'redis'
-                  ? '发送命令（Ctrl / ⌘ + Enter）'
-                  : '执行（Ctrl / ⌘ + Enter）；选中一段则只执行选中的部分'
+                isEsTab
+                  ? '执行（Ctrl + Enter）'
+                  : activeKind === 'redis'
+                    ? '发送命令（Ctrl / ⌘ + Enter）'
+                    : '执行（Ctrl / ⌘ + Enter）；选中一段则只执行选中的部分'
               "
               @click="doRun()"
             >
@@ -1558,6 +1686,7 @@ async function doImport(): Promise<void> {
               <span>{{ store.running ? '执行中' : activeKind === 'redis' ? '发送' : '执行' }}</span>
             </button>
             <button
+              v-if="!isEsTab"
               class="act"
               :disabled="!store.running"
               title="停止正在执行的语句"
@@ -1597,7 +1726,25 @@ async function doImport(): Promise<void> {
             </span>
           </div>
 
+          <!--
+            ES：整块换成工作台（请求体 + 结果网格），不再摆 SQL 编辑器和关系表结果区。
+            用 embedded 而不是 EditorFrame：工具条就在上面这一条，索引 / 方法 / 执行都在那里。
+          -->
+          <EsWorkbench
+            v-if="isEsTab"
+            ref="esPaneRef"
+            embedded
+            :key="store.activeTab?.id ?? ''"
+            :conn-id="store.activeTab!.connId"
+            :index="esSelNow.index"
+            :api="esSelNow.api"
+            :body="esSelNow.body"
+            @update:index="setEsSel({ index: $event })"
+            @update:api="setEsSel({ api: $event })"
+            @update:body="setEsSel({ body: $event })"
+          />
           <SqlEditor
+            v-else
             ref="editorRef"
             class="ed-sql"
             :model-value="store.sql"
@@ -1613,10 +1760,10 @@ async function doImport(): Promise<void> {
           />
         </div>
 
-        <div v-if="showEditor" class="splitter" @mousedown="startDrag" />
+        <div v-if="showEditor && !isEsTab" class="splitter" @mousedown="startDrag" />
 
         <!-- 结果区：执行过才有内容；编辑器标签时整块让位给编辑器 -->
-        <div v-if="!isEditorTab" class="results">
+        <div v-if="!isEditorTab && !isEsTab" class="results">
           <!-- 地图标签：整块交给 MapView（自带过滤条 / 左侧字段切换 / 画布） -->
           <MapView v-if="isMap" />
           <!-- Redis：上下两栏的 key 树 + 详情表单，不复用关系表的 ResultPanel -->
@@ -1693,7 +1840,7 @@ async function doImport(): Promise<void> {
         {{ updateChip.text }}
       </button>
 
-      <span class="s-item dim">v{{ store.info?.version ?? '0.1.0' }}</span>
+      <span class="s-item dim">v{{ store.info?.version ?? '0.1.1' }}</span>
     </footer>
 
     <!-- ------------------------------------------------ 设置 -->
@@ -1729,18 +1876,13 @@ async function doImport(): Promise<void> {
           </div>
         </el-form-item>
       </el-form>
-      <p class="tip">
-        查询结果不设行数上限，SQL 返回多少行就取回多少行（想少取就在 SQL 里写 LIMIT）；
-        地图同理，有多少要素画多少要素，要少画就加过滤条件。<br />
-        密码用系统凭据加密后存在本机配置里，导出时会被剥掉。
-      </p>
     </el-dialog>
 
     <!-- ------------------------------------------------ 关于 -->
     <el-dialog v-model="aboutOpen" title="关于 ThBD" width="480px">
       <div class="about">
         <div class="logo">ThBD</div>
-        <p class="ver">版本 {{ store.info?.version ?? '0.1.0' }}</p>
+        <p class="ver">版本 {{ store.info?.version ?? '0.1.1' }}</p>
         <p class="desc">数据库管理工具：连接树、SQL 编辑器、结果表格。<br />支持 PostgreSQL / MySQL / 人大金仓 KingBase / 达梦 DM。</p>
         <div class="drivers">
           <div v-for="d in store.info?.drivers ?? []" :key="d.kind" class="drv">
@@ -1901,6 +2043,14 @@ async function doImport(): Promise<void> {
   display: flex;
   flex-direction: column;
 }
+/*
+  ES 查询标签：不跟关系库那样"编辑器固定高度 + 下面单独一块结果区"。
+  它自己的面板里就是「请求体 + 结果网格」，所以这一块要吃掉剩下的全部高度，
+  下面那条 splitter 和 results 都不渲染（见模板）。
+*/
+.editor-area.es-mode {
+  flex: 1 1 auto;
+}
 
 /*
  * 编辑器头。
@@ -1924,6 +2074,19 @@ async function doImport(): Promise<void> {
 }
 .ed-bar .pick.sch {
   width: 128px;
+}
+/* ES：索引下拉要放得下长索引名（geometry_5364 这种），方法下拉按最长的那项定宽 */
+.ed-bar .pick.es-idx {
+  width: 208px;
+}
+.ed-bar .pick.es-api {
+  width: 190px;
+}
+/* 「索引 / 方法」两个小标签：跟下拉同一行，字号压到 12px 不抢戏 */
+.ed-bar .pick-lb {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-left: 2px;
 }
 /* el-select 默认 32px 高，跟旁边 26px 的按钮对不齐 —— 压到同一基线 */
 .ed-bar .pick :deep(.el-select__wrapper) {

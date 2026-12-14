@@ -17,7 +17,6 @@ const emit = defineEmits<{
   'close-others': [id: string]
   'close-right': [id: string]
   'close-all': []
-  duplicate: [id: string]
   'new-query': []
   settings: []
   about: []
@@ -302,13 +301,6 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMouseDown))
         关闭右侧标签
       </button>
       <div class="ctx-sep" />
-      <button
-        class="ctx-item"
-        :disabled="tabs.find((t) => t.id === menu!.id)?.kind !== 'query'"
-        @click="menuAction(() => emit('duplicate', menu!.id))"
-      >
-        复制为新的查询标签
-      </button>
       <button class="ctx-item danger" @click="menuAction(() => emit('close-all'))">
         全部关闭
       </button>

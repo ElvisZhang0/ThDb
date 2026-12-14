@@ -1,11 +1,15 @@
 <script setup lang="ts">
 /**
- * JSON 单元格的只读预览。
+ * JSON 单元格的 CodeMirror 编辑器：只读预览 + 行内编辑两种形态。
  *
- * 为什么不直接用 `<pre>` + 高亮 span：JSON 列动辄几千行，`pre` 一次性把全文
+ * 为什么不直接用 `<pre>` / `<textarea>`：JSON 列动辄几千行，`pre` 一次性把全文
  * 挂成 DOM 会把界面拖垮（几何 WKT 已经踩过一次，见 ResultGrid 的 wktChunks）。
  * CodeMirror 自带视口渲染 —— 只画看得见的行，滚动时回收，几 MB 的 JSON 也不卡；
- * 而且行号、折叠、括号匹配、明暗主题都能跟 SQL 编辑器用同一套，不用另画一套 UI。
+ * 行号、折叠、括号匹配、语法高亮也跟 SQL 编辑器同一套。
+ *
+ * 编辑态的关键约定：**界面显示 pretty 文本，对外 emit 紧凑文本**。JSON 列写库
+ * 走原样字符串，若把带缩进的文本交出去，用户什么都没改也会被判成改动。所以
+ * 父组件传入的永远是紧凑原文，这里自己 pretty 给人看，每次改动 compact 回去。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { EditorState, Compartment } from '@codemirror/state'
@@ -14,19 +18,35 @@ import {
   drawSelection,
   highlightActiveLineGutter,
   keymap,
-  lineNumbers
+  lineNumbers,
+  type KeyBinding
 } from '@codemirror/view'
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { json } from '@codemirror/lang-json'
+import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { oneDark } from '@codemirror/theme-one-dark'
-import { copyText, openContextMenu, readClipboard } from '../utils/contextMenu'
+import { copyText, openContextMenu, readClipboard, type MenuEntry } from '../utils/contextMenu'
+import { compactJson, prettyJson } from '../utils/json'
 
 const props = defineProps<{
-  /** 已经由 prettyJson() 排好版的文本 */
+  /** 紧凑原文；组件自己 pretty 后显示 */
   value: string
   dark: boolean
   fontSize: number
+  /** true = 可编辑；false = 只读预览 */
+  editable?: boolean
+}>()
+
+const emit = defineEmits<{
+  /** 编辑态：紧凑后的文本（不是界面上带缩进的那份） */
+  'update:value': [value: string]
+  /** 编辑态：Esc 取消 */
+  cancel: []
+  /** 编辑态：Ctrl+Enter 提交 */
+  commit: []
+  /** 编辑态：失焦，交给父组件收进草稿 */
+  blur: [event: FocusEvent]
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
@@ -59,17 +79,52 @@ const readOnlyTheme = EditorView.theme({
   '.cm-cursor, .cm-dropCursor': { display: 'none !important' }
 })
 
+/**
+ * 浅色下的语法配色。
+ *
+ * `json()` 只做解析不产出颜色 —— 深色那套靠 oneDark 自带的 highlighter，
+ * 浅色只挂基础样式时 JSON 就是一片黑字。这里补 defaultHighlightStyle：
+ * key / string / number / boolean 各给一档颜色，跟 SQL 编辑器同源。
+ * fallback:true 只在不提供更具体高亮时兜底，不会覆盖 oneDark。
+ */
 function themeOf(dark: boolean) {
-  return dark ? [oneDark, neutralTheme, readOnlyTheme] : [neutralTheme, readOnlyTheme]
+  const base = dark
+    ? [oneDark, neutralTheme]
+    : [neutralTheme, syntaxHighlighting(defaultHighlightStyle, { fallback: true })]
+  return props.editable ? base : [...base, readOnlyTheme]
 }
 
 function fontTheme(px: number) {
   return EditorView.theme({ '&': { fontSize: `${px}px` } })
 }
 
+/** 编辑态的键位：Esc / Ctrl+Enter 交给父组件，回车照常换行（JSON 经常需要手改结构） */
+const editKeys: KeyBinding[] = [
+  {
+    key: 'Escape',
+    run: () => {
+      emit('cancel')
+      return true
+    }
+  },
+  {
+    key: 'Mod-Enter',
+    run: () => {
+      emit('commit')
+      return true
+    }
+  }
+]
+
+/** 编辑态字符输入：把当前文档 compact 后 emit 给父组件 */
+const changeListener = EditorView.updateListener.of((u) => {
+  if (u.docChanged) emit('update:value', compactJson(u.state.doc.toString()))
+})
+
 function buildState(): EditorState {
+  const shown = props.editable ? prettyJson(props.value) : props.value
   return EditorState.create({
-    doc: props.value,
+    doc: shown,
     extensions: [
       lineNumbers(),
       highlightActiveLineGutter(),
@@ -78,23 +133,35 @@ function buildState(): EditorState {
       indentOnInput(),
       bracketMatching(),
       json(),
-      // 只读：Editable 为 false 时 CodeMirror 不接管键盘输入，但仍能选中复制、
-      // 用鼠标拖选。history 留着是为了 Ctrl+Z 在只读态不会有奇怪反应。
-      EditorState.readOnly.of(true),
-      EditorView.editable.of(false),
+      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       history(),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...foldKeymap]),
+      keymap.of([...editKeys, ...defaultKeymap, ...historyKeymap, ...foldKeymap]),
       themeSlot.of(themeOf(props.dark)),
       fontSlot.of(fontTheme(props.fontSize)),
+      ...(props.editable ? [changeListener] : []),
       EditorView.domEventHandlers({
-        // 右键交给全应用共用的菜单（含"复制选中内容 / 全选"）
+        // 菜单要显式给：返回 true 会 preventDefault，挡掉 document 上的全局兜底，
+        // 传空数组就真没菜单了。只读给复制/全选，编辑态再加粘贴（走 CodeMirror 事务）。
         contextmenu: (e) => {
-          openContextMenu(e as MouseEvent, [])
+          openContextMenu(e as MouseEvent, contextMenuItems())
           return true
+        },
+        focusout: (e) => {
+          if (props.editable) emit('blur', e as FocusEvent)
+          return false
         }
-      })
+      }),
+      ...(props.editable ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)])
     ]
   })
+}
+
+/** 右键菜单：只读给复制/全选，编辑态多一项粘贴 */
+function contextMenuItems(): MenuEntry[] {
+  const items: MenuEntry[] = [{ label: '复制', action: copyAll }]
+  if (props.editable) items.push({ label: '粘贴', action: pasteFromClipboard })
+  items.push({ label: '全选', action: selectAll })
+  return items
 }
 
 /** 选中一段就复制选中，没选中就复制全文 */
@@ -105,15 +172,36 @@ function copyAll(): void {
   void copyText(text)
 }
 
+/** 粘贴走 CodeMirror 事务，撤销栈还能用 Ctrl+Z 退回去 */
+async function pasteFromClipboard(): Promise<void> {
+  if (!view || !props.editable) return
+  const text = await readClipboard()
+  if (!text) return
+  const sel = view.state.selection.main
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: text },
+    selection: { anchor: sel.from + text.length }
+  })
+  view.focus()
+}
+
+async function pasteStub(): Promise<void> {
+  await pasteFromClipboard()
+}
+
 function selectAll(): void {
   if (!view) return
   view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } })
   view.focus()
 }
 
-async function pasteStub(): Promise<void> {
-  // 只读预览不该有粘贴入口；留空是为了让右键菜单里的粘贴项不报未实现
-  await readClipboard()
+function focus(): void {
+  view?.focus()
+}
+
+/** 给父组件读当前紧凑值：校验失败要按原样回填时用它 */
+function currentCompact(): string {
+  return view ? compactJson(view.state.doc.toString()) : props.value
 }
 
 onMounted(() => {
@@ -126,14 +214,18 @@ onBeforeUnmount(() => {
   view = null
 })
 
-/** 外部换了单元格：整篇替换。预览态不编辑，所以不用担心光标位置被弹回 */
+/**
+ * 外部换值：比较时两边都 compact —— 编辑态里自己 emit 出去又传回来的同一份值
+ * 不该把光标弹回开头。
+ */
 watch(
   () => props.value,
   (next) => {
     if (!view) return
     const cur = view.state.doc.toString()
-    if (cur === next) return
-    view.dispatch({ changes: { from: 0, to: cur.length, insert: next }, selection: { anchor: 0 } })
+    if (props.editable ? compactJson(cur) === next : cur === next) return
+    const shown = props.editable ? prettyJson(next) : next
+    view.dispatch({ changes: { from: 0, to: cur.length, insert: shown }, selection: { anchor: 0 } })
   }
 )
 watch(
@@ -145,7 +237,7 @@ watch(
   (px) => view?.dispatch({ effects: fontSlot.reconfigure(fontTheme(px)) })
 )
 
-defineExpose({ copyAll, selectAll, pasteStub })
+defineExpose({ copyAll, selectAll, pasteStub, focus, currentCompact })
 </script>
 
 <template>
@@ -153,7 +245,7 @@ defineExpose({ copyAll, selectAll, pasteStub })
     data-ctx-text 让全局右键菜单认出"这块是可复制的文本"。
     菜单项由 contextMenu 的 viewMenu 统一给（复制 / 全选），这里不另画一套。
   -->
-  <div ref="host" class="json-preview" data-ctx-text />
+  <div ref="host" class="json-preview" :class="{ edit: editable }" data-ctx-text />
 </template>
 
 <style scoped>
@@ -168,6 +260,13 @@ defineExpose({ copyAll, selectAll, pasteStub })
   height: 132px;
   overflow: hidden;
   background: var(--bg);
+}
+.json-preview.edit {
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+.json-preview.edit:focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .json-preview :deep(.cm-editor) {
   height: 100%;

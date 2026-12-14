@@ -309,19 +309,20 @@ const detailBinary = computed(() => {
 })
 
 /**
- * JSON 列在详情区用 CodeMirror 只读看格式化后的文本。
+ * JSON 列在详情区用 CodeMirror：查看态只读、编辑态可写，同一套高亮 / 折叠 / 行号。
  *
  * 只在「查看数据」（有列类型）时启用：手写 SQL 的结果列大多是表达式，
  * dataType 不可靠，贸然按 JSON 排版会把普通文本排得四不像。
  *
- * 编辑态**刻意不换**：编辑器里显示的是排好版的缩进，若直接拿它写库，
- * 会把用户原本紧凑的 JSON 改成一堆空白。要改还是用原来的 textarea，
- * 存的是原样文本。
+ * 编辑态不再是 textarea：JsonPreview 内部显示 pretty 文本给人看，对外 emit
+ * 紧凑原文（compactJson），所以写库 / 脏判断 / 草稿看到的还是原来的字节。
  */
 const detailJson = computed(() => {
   const d = detail.value
-  if (!d || !props.paging || !isJsonCol(d.ci) || d.geom || detailEditing.value) return false
-  // NULL 没有可排版的 JSON
+  if (!d || !props.paging || !isJsonCol(d.ci) || d.geom) return false
+  // 编辑态即使是 NULL / 空串也给编辑器（用户就是要往里填）；
+  // 查看态 NULL 没有可排版的内容，交给普通的 detail-value 显示 NULL 灰字。
+  if (detailEditing.value) return true
   const v = currentCell(d.row, d.ci)
   return v !== null && v !== undefined && String(v).trim().length > 0
 })
@@ -654,10 +655,24 @@ function onCellContextMenu(e: MouseEvent, row: number): void {
   if (!rowSel.value.has(row)) selectOnlyRow(row)
   sel.value = { row, col: ci }
 
+  /*
+   * 右键落在数据格（ci >= 0）和落在行号（ci === -1）是两回事：
+   *   · 单元格右键 —— 只给单元格级动作（复制单元格 / 字段名 / 整表 / 粘贴）
+   *   · 行号右键   —— 才给行级动作（删除行 / 复制整行 / INSERT / UPDATE / 全选本页）
+   * 之前两种场景混成一张菜单，对着一个格子点右键，菜单里一半是"删除这行"
+   * 这种会误删的动作，跟 Navicat 分开的写法不一致，也容易误点。
+   */
+  const onCell = ci >= 0
   const n = pickedCount.value
   const items: MenuEntry[] = []
   const key = props.kvMode ? rowKeyAt(row) : ''
+  /** 补分隔线：上一段自己收过尾时不重复画 */
+  const sep = () => {
+    const last = items[items.length - 1]
+    if (last && !('separator' in last)) items.push({ separator: true })
+  }
 
+  // Redis 的 key 级操作跟落在格子还是行号无关，两种右键都给
   if (key) {
     items.push(
       { label: '查看完整内容', action: () => emit('openKey', key) },
@@ -669,43 +684,50 @@ function onCellContextMenu(e: MouseEvent, row: number): void {
     )
   }
 
-  if (canEditRelation()) {
-    items.push(
-      {
+  // 行级动作：只在行号右键出现
+  if (!onCell) {
+    if (canEditRelation()) {
+      items.push({
         label: n > 1 ? `删除 ${n} 行` : '删除这行',
         hint: delRows.value.size ? '标记后点 ✓ 才写库' : undefined,
         danger: true,
         action: deleteSelected
-      },
-      { separator: true }
-    )
+      })
+      sep()
+    }
+    items.push({ label: n > 1 ? `复制 ${n} 行` : '复制整行', action: copySelected })
   }
 
-  items.push({ label: n > 1 ? `复制 ${n} 行` : '复制整行', action: copySelected })
-  if (ci >= 0) items.push({ label: '复制单元格', action: () => copyCell(row, ci) })
+  // 单元格级 + 整表复制：两种右键都给
+  if (onCell) items.push({ label: '复制单元格', action: () => copyCell(row, ci) })
   items.push(
     { label: '复制字段名', action: copyFieldNames },
     { label: '复制全部（含表头）', action: copyAll }
   )
 
-  if (ci >= 0 && cellEditable(ci)) {
-    items.push({ separator: true }, { label: '粘贴到此单元格', action: () => pasteCell(row, ci) })
+  if (onCell && cellEditable(ci)) {
+    sep()
+    items.push({ label: '粘贴到此单元格', action: () => pasteCell(row, ci) })
   }
 
-  items.push(
-    { separator: true },
-    { label: '复制为 INSERT 语句', disabled: !sqlIdent(), action: copyInsertSql },
-    { label: '复制为 UPDATE 语句', disabled: !sqlIdent(), action: copyUpdateSql },
-    { separator: true },
-    {
+  // SQL 语句 / 全选本页：也是行级动作，只在行号右键出现
+  if (!onCell) {
+    sep()
+    items.push(
+      { label: '复制为 INSERT 语句', disabled: !sqlIdent(), action: copyInsertSql },
+      { label: '复制为 UPDATE 语句', disabled: !sqlIdent(), action: copyUpdateSql }
+    )
+    sep()
+    items.push({
       label: allPicked.value ? '取消全选' : '全选本页',
       hint: `本页 ${total.value} 行`,
       action: selectPage
-    }
-  )
+    })
+  }
 
   if (key) {
-    items.push({ separator: true }, { label: '删除 key', danger: true, action: () => emit('deleteKey', key) })
+    sep()
+    items.push({ label: '删除 key', danger: true, action: () => emit('deleteKey', key) })
   }
 
   openContextMenu(e, items)
@@ -2518,7 +2540,9 @@ let editToDetail = false
  */
 let editFromDetail = false
 /** 详情里的编辑控件本身（textarea 或日期/外键那个 input），报错时要把焦点还回来 */
-const detailEditEl = ref<HTMLTextAreaElement | HTMLInputElement | null>(null)
+const detailEditEl = ref<
+  HTMLTextAreaElement | HTMLInputElement | { focus: () => void } | null
+>(null)
 
 function onEditBlur(e: FocusEvent): void {
   if (editToDetail) {
@@ -2583,6 +2607,17 @@ function onDetailBlur(e: FocusEvent): void {
   const to = e.relatedTarget as HTMLElement | null
   if (datePopOpen.value || to?.closest?.('.dt-pop')) return
   void commitEdit()
+}
+
+/**
+ * JSON 编辑器的输入：组件 emit 的是 compactJson 后的原文（不是界面上的缩进），
+ * 所以跟 textarea 的 onEditInput 一样直接落到 editing.text 即可 —— 脏判断、
+ * 草稿、写库看到的都是紧凑串，不会因为显示格式被误判成改动。
+ */
+function onJsonInput(text: string): void {
+  if (!editing.value) return
+  editing.value.text = text
+  editing.value.error = ''
 }
 
 /**
@@ -3311,7 +3346,24 @@ function typeClass(ci: number): string {
           @mousedown="onDetailDown"
           @blur="onDetailBlur"
         />
-        <!-- 编辑态：和格子里那个 input 共用 editing.text，两边随便改，内容始终一份 -->
+        <!--
+          JSON 列编辑态：跟只读态同一套 CodeMirror（高亮 / 行号 / 折叠 / 括号匹配）。
+          组件内部显示 pretty 文本，emit 出来的却是紧凑原文 —— 写库和脏判断看到的
+          还是原来的字节，不会因为缩进被判成"改过"。
+        -->
+        <JsonPreview
+          v-else-if="detailEditing && detailJson"
+          ref="detailEditEl"
+          :value="editing?.text ?? ''"
+          :dark="store.theme === 'dark'"
+          :font-size="store.config.settings.fontSize"
+          editable
+          @update:value="onJsonInput"
+          @cancel="cancelEdit"
+          @commit="void commitEdit()"
+          @blur="onDetailBlur"
+        />
+        <!-- 其他列的编辑态：和格子里那个 input 共用 editing.text，内容始终一份 -->
         <textarea
           v-else-if="detailEditing"
           ref="detailEditEl"
@@ -3324,10 +3376,7 @@ function typeClass(ci: number): string {
           @mousedown="onDetailDown"
           @blur="onDetailBlur"
         />
-        <!--
-          JSON 列：CodeMirror 只读预览，带行号 / 折叠 / 括号匹配 / 语法高亮。
-          文本是词法级重排过的（不丢数字精度），但改还是走上面的 textarea。
-        -->
+        <!-- JSON 列查看态：CodeMirror 只读，词法级重排不丢数字精度 -->
         <JsonPreview
           v-else-if="detailJson"
           :value="detailJsonText"
@@ -4448,17 +4497,19 @@ function typeClass(ci: number): string {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 2px;
-  height: 28px;
-  padding: 0 6px;
+  /* 图标按钮挨太近（原来 2px）很容易一点就带上旁边那个 —— 删除 / 提交挨着
+     尤其危险。拉开到 8px，按钮本身也放大 2px，误点成本高一点。 */
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
   border-top: 1px solid var(--border);
   background: var(--bg-panel);
   -webkit-user-select: none;
   user-select: none;
 }
 .tbtn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   display: grid;
   place-items: center;
@@ -4488,7 +4539,8 @@ function typeClass(ci: number): string {
 .tsep {
   width: 1px;
   height: 14px;
-  margin: 0 4px;
+  /* gap 已经给了 8px，分隔线两侧各再留 2px，视觉上才是一组而非一列 */
+  margin: 0 2px;
   background: var(--border);
 }
 .tcount {

@@ -17,6 +17,10 @@ import type {
   MongoUserOp,
   MongoCollectionGrant,
   MongoWriteOp,
+  EsDocWrite,
+  EsIndexOp,
+  EsQuery,
+  EsApiQuery,
   TableDumpRequest,
   TableIoRequest,
   RedisWriteOp,
@@ -208,6 +212,35 @@ const api: ThDbApi = {
     ) => ipcRenderer.invoke('db:mongoAggregate', sessionId, database, collection, pipeline, limit),
     mongoCommand: (sessionId: string, database: string, command: string) =>
       ipcRenderer.invoke('db:mongoCommand', sessionId, database, command),
+    /* Elasticsearch */
+    esVersion: (sessionId: string) => ipcRenderer.invoke('db:esVersion', sessionId),
+    esIndices: (sessionId: string) => ipcRenderer.invoke('db:esIndices', sessionId),
+    esAliases: (sessionId: string) => ipcRenderer.invoke('db:esAliases', sessionId),
+    esMapping: (sessionId: string, index: string) =>
+      ipcRenderer.invoke('db:esMapping', sessionId, index),
+    esCreateIndex: (sessionId: string, op: EsIndexOp) =>
+      ipcRenderer.invoke('db:esCreateIndex', sessionId, op),
+    esDeleteIndex: (sessionId: string, name: string) =>
+      ipcRenderer.invoke('db:esDeleteIndex', sessionId, name),
+    esPutMapping: (sessionId: string, op: EsIndexOp) =>
+      ipcRenderer.invoke('db:esPutMapping', sessionId, op),
+    esSettings: (sessionId: string, index: string) =>
+      ipcRenderer.invoke('db:esSettings', sessionId, index),
+    esMappings: (sessionId: string, index: string) =>
+      ipcRenderer.invoke('db:esMappings', sessionId, index),
+    esPutSettings: (sessionId: string, op: EsIndexOp) =>
+      ipcRenderer.invoke('db:esPutSettings', sessionId, op),
+    esRemoveField: (sessionId: string, index: string, field: string) =>
+      ipcRenderer.invoke('db:esRemoveField', sessionId, index, field),
+    esRefresh: (sessionId: string, index: string) =>
+      ipcRenderer.invoke('db:esRefresh', sessionId, index),
+    esSearch: (sessionId: string, q: EsQuery) => ipcRenderer.invoke('db:esSearch', sessionId, q),
+    esApi: (sessionId: string, q: EsApiQuery) => ipcRenderer.invoke('db:esApi', sessionId, q),
+    esPutDoc: (sessionId: string, op: EsDocWrite) => ipcRenderer.invoke('db:esPutDoc', sessionId, op),
+    esGetDoc: (sessionId: string, index: string, id: string) =>
+      ipcRenderer.invoke('db:esGetDoc', sessionId, index, id),
+    esDeleteDoc: (sessionId: string, index: string, id: string) =>
+      ipcRenderer.invoke('db:esDeleteDoc', sessionId, index, id),
     findInDatabase: (sessionId: string, req: FindInDbRequest) =>
       ipcRenderer.invoke('db:findInDatabase', sessionId, req),
     monitor: (sessionId: string, req: DbMonitorRequest) =>

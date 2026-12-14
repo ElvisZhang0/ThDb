@@ -122,6 +122,56 @@ export function prettyJson(raw: string): string {
 }
 
 /**
+ * 把 prettyJson 排出来的多行文本压回紧凑单行 —— 词法级，字符串内部原样保留。
+ *
+ * 为什么需要它：JSON 列写库走的是「原样字符串」（parseCell 对 json 类型直接
+ * 返回文本），如果编辑态把带缩进的 pretty 文本交出去，用户什么都没改也会被
+ * 判成改动，点 ✓ 就把一串缩进写进库。所以编辑器只把 pretty 文本给人看，
+ * 对外一律 emit 紧凑文本，保证 dirty 判断 / 草稿 / 写库看到的还是原来的形状。
+ *
+ * 跟 prettyJson 一样不用 JSON.parse：逐个 token 扫，字符串（含转义）整段搬运，
+ * 字符串外的空白全删。数字、true/false/null、转义写法一个字节不动。
+ */
+export function compactJson(raw: string): string {
+  const out: string[] = []
+  let i = 0
+  const n = raw.length
+
+  while (i < n) {
+    const ch = raw[i]
+    // 字符串：整段搬运，包括内部的空格和换行（它们是值的一部分，不能删）
+    if (ch === '"') {
+      let j = i + 1
+      while (j < n) {
+        if (raw[j] === '\\') {
+          j += 2
+          continue
+        }
+        if (raw[j] === '"') {
+          j++
+          break
+        }
+        j++
+      }
+      out.push(raw.slice(i, j))
+      i = j
+      continue
+    }
+    // 字符串外的空白：prettyJson 加的缩进和换行，全删
+    if (/\s/.test(ch)) {
+      i++
+      continue
+    }
+    // 结构符和裸值（数字 / true / false / null）：单个字符原样搬运。
+    // 不用像 prettyJson 那样整段读，紧凑输出只要逐字符拼接就够。
+    out.push(ch)
+    i++
+  }
+
+  return out.join('')
+}
+
+/**
  * 这一列是不是 JSON 类型。
  *
  * 四类库的类型名：PG/金仓 `json` `jsonb`；MySQL `json`；达梦走 Oracle 同构，

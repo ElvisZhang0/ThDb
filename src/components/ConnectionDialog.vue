@@ -50,7 +50,8 @@ const KINDS: DbKind[] = [
   'mssql',
   'oracle',
   'redis',
-  'mongodb'
+  'mongodb',
+  'elasticsearch'
 ]
 /** 九个按钮挤在一排，用大家平时叫的简称；完整名字留在 title 上 */
 const KIND_SHORT: Record<DbKind, string> = {
@@ -62,7 +63,8 @@ const KIND_SHORT: Record<DbKind, string> = {
   mssql: 'SQLServer',
   oracle: 'Oracle',
   redis: 'Redis',
-  mongodb: 'MongoDB'
+  mongodb: 'MongoDB',
+  elasticsearch: 'ES'
 }
 
 type Tab = 'general' | 'advanced' | 'database' | 'ssl' | 'ssh' | 'http' | 'note'
@@ -93,7 +95,9 @@ const TAB_SETS: Record<DbKind, Tab[]> = {
   oracle: ['general', 'advanced', 'database', 'ssh', 'note'],
   mssql: ['general', 'advanced', 'database', 'ssh', 'note'],
   dm: ['general', 'advanced', 'ssh', 'note'],
-  mongodb: ['general', 'advanced', 'ssl', 'ssh', 'note']
+  mongodb: ['general', 'advanced', 'ssl', 'ssh', 'note'],
+  // ES 集群常见内网自签 HTTPS + SSH 隧道，但没有 SQL「数据库」这层
+  elasticsearch: ['general', 'advanced', 'ssl', 'ssh', 'note']
 }
 /** 只显示当前库支持的页签；顺序跟 TABS 一致 */
 const tabs = computed(() => TABS.filter((t) => TAB_SETS[form.kind].includes(t.key)))
@@ -384,6 +388,42 @@ async function doSave(): Promise<void> {
               </el-form-item>
             </template>
 
+            <!--
+              Elasticsearch：主机 / 端口 / 路径前缀（可选）/ 认证方式。
+              没有"初始库"这层，database 在这里当 URL 前缀用（反代挂在子路径下时才填）。
+            -->
+            <template v-else-if="form.kind === 'elasticsearch'">
+              <el-form-item label="主机">
+                <el-input v-model="form.host" placeholder="127.0.0.1" />
+              </el-form-item>
+              <el-form-item label="端口">
+                <el-input-number v-model="form.port" :min="1" :max="65535" controls-position="right" class="port" />
+              </el-form-item>
+              <el-form-item label="路径前缀">
+                <el-input v-model="form.database" placeholder="留空即用根路径" />
+              </el-form-item>
+              <el-form-item label="认证方式">
+                <el-select v-model="form.esAuth" class="mid">
+                  <el-option label="无" value="none" />
+                  <el-option label="Basic" value="basic" />
+                  <el-option label="API Key" value="apikey" />
+                </el-select>
+              </el-form-item>
+              <template v-if="form.esAuth === 'basic'">
+                <el-form-item label="用户名">
+                  <el-input v-model="form.user" placeholder="elastic" />
+                </el-form-item>
+              </template>
+              <template v-else-if="form.esAuth === 'apikey'">
+                <el-form-item label="Key ID">
+                  <el-input v-model="form.esApiKeyId" placeholder="API Key 的 id 段" />
+                </el-form-item>
+                <el-form-item label="Key Secret">
+                  <el-input v-model="form.esApiKeySecret" type="password" show-password placeholder="API Key 的 secret 段" />
+                </el-form-item>
+              </template>
+            </template>
+
             <!-- 达梦：配置方法下拉 + 主机 / 端口 / 用户名 -->
             <template v-else-if="form.kind === 'dm'">
               <el-form-item label="配置方法">
@@ -481,9 +521,12 @@ async function doSave(): Promise<void> {
               </el-form-item>
             </template>
 
-            <!-- 密码：Redis 走上面的验证下拉，其余库都有密码框 -->
-            <el-form-item v-if="form.kind !== 'redis'" label="密码">
+            <!-- 密码：Redis 走验证下拉，ES 走认证方式下拉（Basic 用口令 / API Key 用上面两段），其余库都有密码框 -->
+            <el-form-item v-if="form.kind !== 'redis' && form.kind !== 'elasticsearch'" label="密码">
               <el-input v-model="form.password" type="password" show-password placeholder="留空表示用空密码" />
+            </el-form-item>
+            <el-form-item v-if="form.kind === 'elasticsearch' && form.esAuth === 'basic'" label="密码">
+              <el-input v-model="form.password" type="password" show-password placeholder="Basic 认证的口令" />
             </el-form-item>
             <el-form-item v-if="form.kind !== 'redis'">
               <el-checkbox v-model="form.savePassword">保存密码</el-checkbox>

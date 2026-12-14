@@ -48,6 +48,7 @@ import redis from '../assets/db/redis.svg'
 import mssql from '../assets/db/mssql.svg'
 import oracle from '../assets/db/oracle.svg'
 import mongodb from '../assets/db/mongodb.svg'
+import elasticsearch from '../assets/db/elasticsearch.svg'
 
 const props = withDefaults(
   defineProps<{
@@ -67,7 +68,8 @@ const SRC: Record<string, string> = {
   mssql,
   oracle,
   redis,
-  mongodb
+  mongodb,
+  elasticsearch
 }
 
 /** 自带整块底板的那四个；其余都是透明底字形，得由 CSS 垫底板 */

@@ -21,6 +21,10 @@ import type {
   MongoIoRequest,
   MongoUserOp,
   MongoCollectionGrant,
+  EsDocWrite,
+  EsIndexOp,
+  EsQuery,
+  EsApiQuery,
   TableDumpRequest,
   TableIoRequest,
   RedisWriteOp,
@@ -125,6 +129,23 @@ import {
   mongoDropCollectionGrant,
   mongoAggregate,
   mongoCommand,
+  esVersion,
+  esIndices,
+  esAliases,
+  esMapping,
+  esCreateIndex,
+  esDeleteIndex,
+  esPutMapping,
+  esSettings,
+  esMappings,
+  esPutSettings,
+  esRemoveField,
+  esRefresh,
+  esSearch,
+  esApi,
+  esPutDoc,
+  esGetDoc,
+  esDeleteDoc,
   findInDatabase,
   monitorDatabase,
   geojsonExport,
@@ -720,6 +741,30 @@ function registerIpc(): void {
   )
   register('db:mongoCommand', (sessionId: string, database: string, command: string) =>
     mongoCommand(sessionId, database, command)
+  )
+  /* Elasticsearch：索引 / 映射 / DSL 搜索 / 文档 CRUD */
+  register('db:esVersion', (sessionId: string) => esVersion(sessionId))
+  register('db:esIndices', (sessionId: string) => esIndices(sessionId))
+  register('db:esAliases', (sessionId: string) => esAliases(sessionId))
+  register('db:esMapping', (sessionId: string, index: string) => esMapping(sessionId, index))
+  register('db:esCreateIndex', (sessionId: string, op: EsIndexOp) => esCreateIndex(sessionId, op))
+  register('db:esDeleteIndex', (sessionId: string, name: string) => esDeleteIndex(sessionId, name))
+  register('db:esPutMapping', (sessionId: string, op: EsIndexOp) => esPutMapping(sessionId, op))
+  register('db:esSettings', (sessionId: string, index: string) => esSettings(sessionId, index))
+  register('db:esMappings', (sessionId: string, index: string) => esMappings(sessionId, index))
+  register('db:esPutSettings', (sessionId: string, op: EsIndexOp) => esPutSettings(sessionId, op))
+  register('db:esRemoveField', (sessionId: string, index: string, field: string) =>
+    esRemoveField(sessionId, index, field)
+  )
+  register('db:esRefresh', (sessionId: string, index: string) => esRefresh(sessionId, index))
+  register('db:esSearch', (sessionId: string, q: EsQuery) => esSearch(sessionId, q))
+  register('db:esApi', (sessionId: string, q: EsApiQuery) => esApi(sessionId, q))
+  register('db:esPutDoc', (sessionId: string, op: EsDocWrite) => esPutDoc(sessionId, op))
+  register('db:esGetDoc', (sessionId: string, index: string, id: string) =>
+    esGetDoc(sessionId, index, id)
+  )
+  register('db:esDeleteDoc', (sessionId: string, index: string, id: string) =>
+    esDeleteDoc(sessionId, index, id)
   )
   register('db:findInDatabase', (sessionId: string, req: FindInDbRequest) =>
     findInDatabase(sessionId, req)

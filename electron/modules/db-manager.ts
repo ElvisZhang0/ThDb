@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { MYSQL_LIKE } from '../types'
 import { MongoDriver } from './drivers/mongodb'
+import { ElasticsearchDriver } from './drivers/elasticsearch'
 import type {
   ByteValueRequest,
   ByteValueResult,
@@ -52,6 +53,15 @@ import type {
   MongoUserOp,
   MongoCollectionGrant,
   MongoWriteOp,
+  EsDocWrite,
+  EsApiQuery,
+  EsApiResult,
+  EsFieldInfo,
+  EsIndexInfo,
+  EsIndexOp,
+  EsQuery,
+  EsSearchResult,
+  EsVersion,
   SchemaInfo,
   SessionInfo,
   SourceBody,
@@ -362,9 +372,10 @@ const FUNCTION_SQL: Record<DbKind, string[]> = {
   oracle: [
     `select distinct object_name as name from all_objects where object_type = 'FUNCTION' order by 1`
   ],
-  // Redis 没有函数这回事，编辑器里也用不上候选；MongoDB 也没有 SQL 函数
+  // Redis 没有函数这回事，编辑器里也用不上候选；MongoDB / ES 也没有 SQL 函数
   redis: [],
-  mongodb: []
+  mongodb: [],
+  elasticsearch: []
 }
 
 /** 单条查询最多取这么多函数名。PG 15 的 pg_catalog 约 3 千，留足余量 */
@@ -475,9 +486,10 @@ const STRUCTURE_SQL: Record<DbKind, string[]> = {
       order by 1, 2, column_id`
   ],
   // Redis 的"结构"是 key，没法提前铺出来（几百万条），补全只给命令关键字；
-  // MongoDB 的结构是文档字段，schema-less，也没有 SQL 补全可铺
+  // MongoDB / ES 的结构是文档字段，schema-less，也没有 SQL 补全可铺
   redis: [],
-  mongodb: []
+  mongodb: [],
+  elasticsearch: []
 }
 
 /** 一次最多铺多少条「表.列」。20 万条 ≈ 几千张表的量级，够用又不至于卡住 IPC */
@@ -5127,6 +5139,89 @@ export async function importTableShp(
   return shpImportImpl(tableCtx(sessionId, req, task), req, fs.readFileSync(path))
 }
 
+
+/* ---------------------------------------------------------- Elasticsearch */
+
+/**
+ * 取 ES 驱动。
+ *
+ * ES 的额外方法（索引 / 映射 / DSL 搜索 / 文档 CRUD）不在 DbDriver 契约里 ——
+ * 只有它一家有，塞进契约会让其余七家都背一堆空实现。用 instanceof 取真驱动，
+ * 和 Mongo 那套一个路子。
+ */
+function esOf(sessionId: string): ElasticsearchDriver {
+  const d = need(sessionId).driver
+  if (!(d instanceof ElasticsearchDriver)) throw new Error('当前连接不是 Elasticsearch')
+  return d
+}
+
+export function esVersion(sessionId: string): Promise<EsVersion> {
+  return Promise.resolve(esOf(sessionId).esVersionInfo())
+}
+
+export function esIndices(sessionId: string): Promise<EsIndexInfo[]> {
+  return esOf(sessionId).listIndices()
+}
+
+export function esAliases(sessionId: string): Promise<{ aliases: string[]; dataStreams: string[] }> {
+  return esOf(sessionId).aliasesAndStreams()
+}
+
+export function esMapping(sessionId: string, index: string): Promise<EsFieldInfo[]> {
+  return esOf(sessionId).mappingOf(index)
+}
+
+export function esCreateIndex(sessionId: string, op: EsIndexOp): Promise<void> {
+  return esOf(sessionId).createIndex(op)
+}
+
+export function esDeleteIndex(sessionId: string, name: string): Promise<void> {
+  return esOf(sessionId).deleteIndex(name)
+}
+
+export function esPutMapping(sessionId: string, op: EsIndexOp): Promise<void> {
+  return esOf(sessionId).putMapping(op)
+}
+
+export function esSettings(sessionId: string, index: string): Promise<string> {
+  return esOf(sessionId).settingsOf(index)
+}
+
+export function esMappings(sessionId: string, index: string): Promise<string> {
+  return esOf(sessionId).mappingsOf(index)
+}
+
+export function esPutSettings(sessionId: string, op: EsIndexOp): Promise<void> {
+  return esOf(sessionId).putSettings(op)
+}
+
+export function esRemoveField(sessionId: string, index: string, field: string): Promise<number> {
+  return esOf(sessionId).removeFieldData(index, field)
+}
+
+export function esRefresh(sessionId: string, index: string): Promise<void> {
+  return esOf(sessionId).refresh(index)
+}
+
+export function esSearch(sessionId: string, q: EsQuery): Promise<EsSearchResult> {
+  return esOf(sessionId).search(q)
+}
+
+export function esApi(sessionId: string, q: EsApiQuery): Promise<EsApiResult> {
+  return esOf(sessionId).apiQuery(q)
+}
+
+export function esPutDoc(sessionId: string, op: EsDocWrite): Promise<string> {
+  return esOf(sessionId).putDoc(op)
+}
+
+export function esGetDoc(sessionId: string, index: string, id: string): Promise<string> {
+  return esOf(sessionId).getDoc(index, id)
+}
+
+export function esDeleteDoc(sessionId: string, index: string, id: string): Promise<void> {
+  return esOf(sessionId).deleteDoc(index, id)
+}
 
 /* --------------------------------------------------------------- MongoDB */
 

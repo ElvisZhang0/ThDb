@@ -23,6 +23,7 @@ export type DbKind =
   | 'mssql'
   | 'oracle'
   | 'mongodb'
+  | 'elasticsearch'
 
 /** 各家的默认端口。人大金仓默认 54321，达梦默认 5236 —— 都不是"常识"，写死在这儿省得每次问 */
 export const DEFAULT_PORT: Record<DbKind, number> = {
@@ -34,7 +35,8 @@ export const DEFAULT_PORT: Record<DbKind, number> = {
   redis: 6379,
   mssql: 1433,
   oracle: 1521,
-  mongodb: 27017
+  mongodb: 27017,
+  elasticsearch: 9200
 }
 
 export const KIND_LABEL: Record<DbKind, string> = {
@@ -46,7 +48,8 @@ export const KIND_LABEL: Record<DbKind, string> = {
   redis: 'Redis',
   mssql: 'SQL Server',
   oracle: 'Oracle',
-  mongodb: 'MongoDB'
+  mongodb: 'MongoDB',
+  elasticsearch: 'Elasticsearch'
 }
 
 /**
@@ -73,7 +76,7 @@ export const RELATIONAL: ReadonlySet<DbKind> = new Set<DbKind>([
   'postgres', 'mysql', 'mariadb', 'kingbase', 'dm', 'mssql', 'oracle'
 ])
 /** 非关系库：数据不是"表 + 行 + 列"，树和视图各自分叉 */
-export const NON_SQL: ReadonlySet<DbKind> = new Set<DbKind>(['redis', 'mongodb'])
+export const NON_SQL: ReadonlySet<DbKind> = new Set<DbKind>(['redis', 'mongodb', 'elasticsearch'])
 
 export interface ConnectionConfig {
   id: string
@@ -201,6 +204,17 @@ export interface ConnectionConfig {
   redisAuth?: string
   redisConnectTimeoutMs?: number
   redisConnectTimeoutOn?: boolean
+  /**
+   * Elasticsearch 的认证方式。
+   *
+   * 复用通用 user/password 装 Basic 的用户名口令；API Key 另存两段
+   * （ES 的 ApiKey 认证是 base64(id:secret) 一整串，界面拆成两栏填更清楚）。
+   * 'none' / 空 = 不认证（本地裸奔的开发实例最常见）。
+   */
+  esAuth?: 'none' | 'basic' | 'apikey'
+  /** API Key 的 id 与 secret（esAuth='apikey' 时用） */
+  esApiKeyId?: string
+  esApiKeySecret?: string
   /**
    * Navicat HTTP 页：HTTP 隧道。
    * enabled=false 时整页灰掉，不影响直连；tunnelUrl 是隧道网址。
@@ -506,6 +520,115 @@ export interface DocStats {
   storageSize?: number
   /** 索引占用（字节） */
   indexSize?: number
+}
+
+/* -------------------------------------------------------- Elasticsearch */
+
+/** 服务端版本探测结果。ES 6/7/8/9 的端点与 mapping 形状不同，驱动按 major 分流 */
+export interface EsVersion {
+  number: string
+  major: number
+  distribution?: 'elasticsearch' | 'opensearch'
+}
+
+/** 索引列表的一行（`_cat/indices?format=json` 归一化后的结果） */
+export interface EsIndexInfo {
+  name: string
+  health?: string
+  status?: string
+  docsCount?: string
+  storeSize?: string
+  /** 别名（可能多个，逗号拼接；_cat 的 aliases 列） */
+  aliases?: string
+}
+
+/** 字段映射的一行（从 _mapping 的 properties 递归拍平） */
+export interface EsFieldInfo {
+  /** 完整路径，嵌套字段用点号，如 `user.name` */
+  name: string
+  type: string
+  /** 是否可被搜索（keyword/text/数值…都有 value；object 之类可能没有） */
+  searchable: boolean
+}
+
+/** 字段并集里的一条候选（`_field_caps` 结果） */
+export interface EsFieldCap {
+  name: string
+  types: string[]
+}
+
+/**
+ * 一次搜索的入参。查询体是 JSON 文本 —— 让用户直接写原生 DSL，
+ * 不做任何"查询建造器"，ES 的 DSL 本来就是给人读的 JSON。
+ */
+export interface EsQuery {
+  /** 索引名；留空 = 全部（`_all` / 无索引路径） */
+  index?: string
+  /** 完整的搜索体（`query` / `aggs` / `sort` / `size` 都在里面），JSON 文本 */
+  body: string
+  /** 显式覆盖 size（为空时用 body 里的 size，再兜 50） */
+  size?: number
+  /** 显式覆盖 from（深分页用 search_after 时由调用方另传） */
+  from?: number
+}
+
+/**
+ * ES 查询页可以选的 API。
+ *
+ * 用"语义"而不是裸 HTTP 动词：`DELETE /{index}` 是删索引，`POST /{index}/_delete_by_query`
+ * 才是删文档 —— 让用户选一个 DELETE 再自己拼路径，等于把误删索引的机会摆在手边。
+ * 这里每一项对应一个确定的端点，UI 上直接把拼出来的路径写出来（`POST /orders/_search`）。
+ */
+export type EsApiKind = 'search' | 'count' | 'updateByQuery' | 'deleteByQuery' | 'createDoc'
+
+/** 除 `_search` 之外的 API 入参（`_search` 走 EsQuery，那边有分页和 hits 归一） */
+export interface EsApiQuery {
+  /** 索引名；留空只有 count 说得通（跨索引计数），改删类会直接拒绝 */
+  index?: string
+  api: EsApiKind
+  /** 请求体 JSON 文本，留空按 `{}` 发 */
+  body: string
+}
+
+/** 非搜索类 API 的响应：原文 JSON + 客户端耗时 */
+export interface EsApiResult {
+  raw: string
+  tookMs: number
+}
+
+/**
+ * 搜索结果。
+ *
+ * hits 与 aggregations 分开给：表格只_rows 那部分，聚合树单独渲染 —— 结构完全不同，
+ * 塞进一张二维表里只会到处特判。
+ */
+export interface EsSearchResult {
+  /** 命中的文档，`_source` 是原文 JSON；`_id` / `_index` / `_score` 单列出来便于操作 */
+  hits: Array<{ id: string; index: string; score: number | null; source: string }>
+  /** 命中总数。`relation` = gte 时表示"至少这么多"（ES 7+ 的默认上限行为） */
+  total: number
+  totalRelation: 'eq' | 'gte'
+  tookMs: number
+  /** 聚合结果原文 JSON（没有 aggs 就是空串） */
+  aggregations: string
+  /** 参与响应的分片总数 / 成功数（排查 partial 用） */
+  shards?: { total: number; successful: number; failed: number }
+}
+
+/** 文档写入。doc 是 `_source` 的 JSON 文本；id 留空由 ES 生成 */
+export interface EsDocWrite {
+  index: string
+  id?: string
+  doc: string
+}
+
+/** 建 / 改索引。settings 与 mappings 都是 JSON 文本，留空给默认值 */
+export interface EsIndexOp {
+  name: string
+  /** `{"number_of_shards":1,"number_of_replicas":0,...}` */
+  settings?: string
+  /** `{"properties":{...}}`；ES 6 会自动补 type 层 */
+  mappings?: string
 }
 
 /* --------------------------------------------- MongoDB 导出 / 导入 */
@@ -3160,6 +3283,49 @@ export interface ThDbApi {
     ) => Promise<DocPage>
     /** MongoDB runCommand（集合 / 库的维护入口） */
     mongoCommand: (sessionId: string, database: string, command: string) => Promise<QueryResult>
+
+    /* -------------------------------------------- Elasticsearch */
+    /** ES：探测版本（6/7/8/9 分流用），连接时驱动已存，这里给界面显示 */
+    esVersion: (sessionId: string) => Promise<EsVersion>
+    /** ES：`_cat/indices` 列表 */
+    esIndices: (sessionId: string) => Promise<EsIndexInfo[]>
+    /** ES：别名 / 数据流名字（给树单列一类节点） */
+    esAliases: (sessionId: string) => Promise<{ aliases: string[]; dataStreams: string[] }>
+    /** ES：某个索引的字段映射（拍平成点号路径） */
+    esMapping: (sessionId: string, index: string) => Promise<EsFieldInfo[]>
+    /** ES：建索引（settings + mappings 都是 JSON 文本） */
+    esCreateIndex: (sessionId: string, op: EsIndexOp) => Promise<void>
+    /** ES：删索引 */
+    esDeleteIndex: (sessionId: string, name: string) => Promise<void>
+    /** ES：改映射（给已有索引加字段） */
+    esPutMapping: (sessionId: string, op: EsIndexOp) => Promise<void>
+    /** ES：读索引 settings（已摊平、去过只读项，可直接回写） */
+    esSettings: (sessionId: string, index: string) => Promise<string>
+    /** ES：索引当前 mapping 的原始 JSON（改映射用，参数完整，6.x 已剥掉 type 层） */
+    esMappings: (sessionId: string, index: string) => Promise<string>
+    /** ES：改索引 settings（副本数 / refresh_interval 这类 dynamic 项） */
+    esPutSettings: (sessionId: string, op: EsIndexOp) => Promise<void>
+    /**
+     * ES：把一个字段从所有文档的 `_source` 里移除（不是删 mapping 定义 —— ES 做不到）。
+     * 返回被更新的文档数。
+     */
+    esRemoveField: (sessionId: string, index: string, field: string) => Promise<number>
+    /** ES：refresh / flush，让刚写进去的文档立即可查 */
+    esRefresh: (sessionId: string, index: string) => Promise<void>
+    /** ES：原生 DSL 搜索（hits 表格 + 聚合树） */
+    esSearch: (sessionId: string, q: EsQuery) => Promise<EsSearchResult>
+    /**
+     * ES：按 API 发请求（`_search` 之外的 `_count` / `_update_by_query` /
+     * `_delete_by_query` / `_doc`）。返回格式化后的原文 JSON。
+     */
+    esApi: (sessionId: string, q: EsApiQuery) => Promise<EsApiResult>
+    /** ES：新增 / 整条替换文档，返回 _id */
+    esPutDoc: (sessionId: string, op: EsDocWrite) => Promise<string>
+    /** ES：按 id 读一条文档的原文 */
+    esGetDoc: (sessionId: string, index: string, id: string) => Promise<string>
+    /** ES：按 id 删文档 */
+    esDeleteDoc: (sessionId: string, index: string, id: string) => Promise<void>
+
     /** 在数据库中查找：跨所有字符列搜文本 */
     findInDatabase: (sessionId: string, req: FindInDbRequest) => Promise<QueryResult>
     /** 会话 / 锁监控：按库类型查系统表 */

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Elasticsearch：官方黄 #FEC514 的三道横杠（logo 的"层"意象），透明底字形 -->
+  <rect x="10" y="13" width="44" height="8" rx="4" fill="#FEC514"/>
+  <rect x="10" y="28" width="44" height="8" rx="4" fill="#FEC514"/>
+  <rect x="10" y="43" width="30" height="8" rx="4" fill="#00BFB3"/>
+</svg>

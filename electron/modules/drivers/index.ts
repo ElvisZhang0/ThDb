@@ -8,6 +8,7 @@ import { RedisDriver } from './redis'
 import { MssqlDriver } from './mssql'
 import { OracleDriver } from './oracle'
 import { MongoDriver } from './mongodb'
+import { ElasticsearchDriver } from './elasticsearch'
 
 export type { DbDriver } from './shared'
 
@@ -33,6 +34,9 @@ export function createDriver(cfg: ConnectionConfig): DbDriver {
     // 文档库：没有 SQL、没有模式层，树和视图都走专门分支
     case 'mongodb':
       return new MongoDriver(cfg)
+    // 搜索引擎：HTTP REST，按版本分流端点；树和 DSL 工作台上走专门分支
+    case 'elasticsearch':
+      return new ElasticsearchDriver(cfg)
     default:
       throw new Error(`不支持的数据库类型：${String((cfg as ConnectionConfig).kind)}`)
   }
@@ -84,6 +88,9 @@ export function driverReport(): { kind: DbKind; available: boolean; version?: st
   } catch (err) {
     report.push({ kind: 'mongodb', available: false, reason: (err as Error).message })
   }
+
+  // ES 走 Node 自带 http/https，没有第三方包要装，永远可用
+  report.push({ kind: 'elasticsearch', available: true, version: process.version })
 
   // MariaDB 复用 mysql2，可用性跟着它走
   const my = report.find((r) => r.kind === 'mysql')

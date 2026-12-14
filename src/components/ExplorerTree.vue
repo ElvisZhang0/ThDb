@@ -210,7 +210,13 @@ function onNodeContextMenu(e: MouseEvent, data: TreeNode): void {
       'type',
       'trigger',
       /** MongoDB 保存的聚合管道 */
-      'pipeline'
+      'pipeline',
+      /**
+       * Elasticsearch 的索引节点。
+       * 漏在这一列里 = 右键直接被 return 掉，菜单模板写得再全也不会弹 ——
+       * 上一轮加「编辑索引 / 删除索引」时就踩了这个：模板加了，白名单没加。
+       */
+      'esindex'
     ].includes(data.type)
   ) {
     return
@@ -1188,6 +1194,15 @@ const ctxIsMongoConn = computed(() => {
 })
 
 /**
+ * ES 连接右键：没有「新建数据库」这回事（索引直接挂在连接下），藏掉那个入口。
+ * 「新建查询」照常保留 —— store 里已按类型把它导到 DSL 工作台。
+ */
+const ctxIsEsConn = computed(() => {
+  const id = ctxMenu.value?.connId
+  return id ? cfgOf(id)?.kind === 'elasticsearch' : false
+})
+
+/**
  * Redis 连接右键不摆 SQL 类入口：
  * - 「新建查询」开的是 SQL 编辑器，而 Redis 的标签走 RedisDataView（key 树 + 详情表单），
  *   在这条连接上点它只会得到一个写不了命令的空编辑器；
@@ -1360,6 +1375,83 @@ async function ctxDropFilegroup(): Promise<void> {
     { op: 'dropFilegroup', database: t.database || '', name },
     `已删除文件组 ${name}`
   )
+}
+
+/* ------------------------------------------------ Elasticsearch 右键动作 */
+
+/** 新建索引：连上后开索引设计器（name 空 = 新建） */
+function ctxEsNewIndex(): void {
+  const t = ctxMenu.value
+  closeCtx()
+  if (!t?.connId) return
+  void ensureOpen(t.connId)
+    .then(() => {
+      store.openEditorTab({
+        connId: t.connId!,
+        title: '新建索引 · ES',
+        editor: { form: 'esIndex' }
+      })
+    })
+    .catch((err) => ElMessage.error(errText(err)))
+}
+
+/** 编辑索引：settings + mapping 一起改（删除索引在同级菜单里，破坏性操作不放窗口内） */
+function ctxEsDesignIndex(): void {
+  const t = ctxMenu.value
+  closeCtx()
+  if (!t?.connId || !t.label) return
+  store.openEditorTab({
+    connId: t.connId,
+    title: `编辑索引 ${t.label}`,
+    editor: { form: 'esIndex', name: t.label }
+  })
+}
+
+/** 打开索引的 DSL 工作台（预置索引名） */
+function ctxEsOpenWorkbench(): void {
+  const t = ctxMenu.value
+  closeCtx()
+  if (!t?.connId || !t.label) return
+  store.openEditorTab({
+    connId: t.connId,
+    title: `索引 ${t.label}`,
+    editor: { form: 'esWorkbench', table: t.label }
+  })
+}
+
+/** 刷新索引（让刚 bulk 写进去的文档立即可查） */
+async function ctxEsRefresh(): Promise<void> {
+  const t = ctxMenu.value
+  closeCtx()
+  if (!t?.connId || !t.label) return
+  try {
+    await store.withSid(t.connId, (sid) => window.api.db.esRefresh(sid, t.label!))
+    ElMessage.success(`已刷新索引 ${t.label}`)
+  } catch (err) {
+    ElMessage.error(errText(err))
+  }
+}
+
+/** 删除索引：不可撤销，secondary confirm 必给 */
+async function ctxEsDeleteIndex(): Promise<void> {
+  const t = ctxMenu.value
+  closeCtx()
+  if (!t?.connId || !t.label) return
+  if (
+    !(await askConfirm(
+      `删除索引「${t.label}」？索引里所有文档会一并消失，且不可恢复。`,
+      '删除索引'
+    ))
+  ) {
+    return
+  }
+  try {
+    await store.withSid(t.connId, (sid) => window.api.db.esDeleteIndex(sid, t.label!))
+    ElMessage.success(`已删除索引 ${t.label}`)
+    refresh()
+  } catch (err) {
+    ElMessage.error(errText(err))
+  }
 }
 
 function ctxNewDatabase(): void {
@@ -2752,6 +2844,26 @@ async function onNodeDblClick(data: TreeNode): Promise<void> {
     })
     return
   }
+  /*
+   * Elasticsearch 索引：双击 = 打开 DSL 工作台并预置这条索引名。
+   * ES 没有库/模式，位置信息放在 editor.table（作为默认索引）即可。
+   */
+  if (data.type === 'esindex' && data.connId) {
+    if (!store.open[data.connId]) {
+      try {
+        await ensureOpen(data.connId)
+      } catch (err) {
+        ElMessage.error(errText(err))
+        return
+      }
+    }
+    store.openEditorTab({
+      connId: data.connId,
+      title: `索引 ${data.label}`,
+      editor: { form: 'esWorkbench', table: data.label }
+    })
+    return
+  }
   if (data.type !== 'table') {
     await toggleExpand(data)
     return
@@ -2910,6 +3022,13 @@ type Cat =
   | 'mview'
   | 'mfunc'
   | 'mpipeline'
+  /*
+   * Elasticsearch 的分类。ES 没有"库"这一层，连接下面直接列索引 / 别名 / 数据流，
+   * 和 MongoDB 的"库 → 集合"是两套层级，所以单开三个键。
+   */
+  | 'esindex'
+  | 'esalias'
+  | 'esstream'
 
 /**
  * 库级对象的分组。
@@ -2952,6 +3071,10 @@ interface TreeNode {
     | 'column'
     /** 保存的聚合管道（本机收藏，只对 MongoDB 有意义） */
     | 'pipeline'
+    /** ES 的索引节点：双击打开 DSL 工作台并选中该索引 */
+    | 'esindex'
+    /** ES 的别名 / 数据流名（叶子，只是列出） */
+    | 'esalias'
   connId?: string
   database?: string
   schema?: string
@@ -3211,6 +3334,11 @@ async function childrenOfConn(d: TreeNode): Promise<TreeNode[]> {
       ]
     })
   }
+  /*
+   * Elasticsearch 也不摆「库」这一层：连接下面直接是 索引 / 别名 / 数据流 三个分类。
+   * 和 MongoDB 一样走 withSid（展开即连接），但没有库/模式，database 一律留空。
+   */
+  if (cfg.kind === 'elasticsearch') return esCatNodes(cfg.id)
   /*
    * 展开就等于连接：让"点开看一眼"这个动作一步到位，不用先右键连上。
    * 会话交给 withSid —— 树可能是上次留着展开状态重建出来的，也可能中途被服务端
@@ -3574,7 +3702,11 @@ const CAT_LABEL: Record<Cat, string> = {
   mcollection: '集合',
   mview: '视图',
   mfunc: '函数',
-  mpipeline: '管道'
+  mpipeline: '管道',
+  // Elasticsearch：连接下面直接列索引 / 别名 / 数据流（没有"库"这一层）
+  esindex: '索引',
+  esalias: '别名',
+  esstream: '数据流'
 }
 
 /**
@@ -3651,7 +3783,9 @@ const CATS_BY_KIND: Record<DbKind, Cat[]> = {
     'trigger',
     'synonym'
   ],
-  redis: []
+  redis: [],
+  // ES：没有库/模式，连接下面直接列索引；别名与数据流各占一类
+  elasticsearch: ['esindex', 'esalias', 'esstream']
 }
 
 /**
@@ -3668,6 +3802,14 @@ async function catNodesOf(connId: string, database: string, schema: string): Pro
   const kind = cfgOf(connId)?.kind ?? 'postgres'
   const cats = CATS_BY_KIND[kind] ?? []
   if (kind === 'mongodb') return mongoCatNodes(connId, database)
+  /*
+   * Elasticsearch 走自己那套（索引 / 别名 / 数据流三分类）。
+   * 漏了这行会出真问题：分类节点右键「刷新」会先 delete node.items 再让
+   * catChildrenOf 回来重建，而 catChildrenOf 在 items 缺失时正是回落到
+   * catNodesOf 找"同类节点"—— 没有 ES 分支就只能找到关系库那几类，
+   * 找不到 esindex，items 被写成 []，刷新完索引就"全没了"。
+   */
+  if (kind === 'elasticsearch') return esCatNodes(connId)
 
   const db = database || undefined
   const wantTables = cats.includes('table') || cats.includes('view')
@@ -3813,6 +3955,59 @@ async function mongoCatNodes(connId: string, database: string): Promise<TreeNode
   return out
 }
 
+/**
+ * Elasticsearch 连接下的三个分类节点：索引 / 别名 / 数据流。
+ *
+ * 索引一次列全（通常几十个），分类展开时直接用缓存的 items，不再打一次库；
+ * 别名和数据流从同一个接口拿，失败就各自空着 —— 老集群没有 data stream 端点。
+ */
+async function esCatNodes(connId: string): Promise<TreeNode[]> {
+  const cats = CATS_BY_KIND.elasticsearch ?? []
+  const [idx, extra] = await store.withSid(connId, async (sid) => {
+    const indices = await window.api.db.esIndices(sid)
+    const aliases = await window.api.db.esAliases(sid).catch(() => ({
+      aliases: [] as string[],
+      dataStreams: [] as string[]
+    }))
+    return [indices, aliases] as const
+  })
+  const out: TreeNode[] = []
+  if (cats.includes('esindex')) {
+    out.push(
+      catNode(
+        connId,
+        '',
+        '',
+        'esindex',
+        idx.map((i) => ({ name: i.name, kind: 'index' }))
+      )
+    )
+  }
+  if (cats.includes('esalias')) {
+    out.push(
+      catNode(
+        connId,
+        '',
+        '',
+        'esalias',
+        extra.aliases.map((name) => ({ name, kind: 'alias' }))
+      )
+    )
+  }
+  if (cats.includes('esstream')) {
+    out.push(
+      catNode(
+        connId,
+        '',
+        '',
+        'esstream',
+        extra.dataStreams.map((name) => ({ name, kind: 'stream' }))
+      )
+    )
+  }
+  return out
+}
+
 function catNode(
   connId: string,
   database: string,
@@ -3861,6 +4056,23 @@ async function catChildrenOf(d: TreeNode): Promise<TreeNode[]> {
   // MongoDB 的集合 / 视图：子项是集合节点（双击进文档视图）
   if (d.cat === 'mcollection' || d.cat === 'mview') {
     return (d.items ?? []).map((it) => collectionNode(d.connId!, d.database!, it.name, it.kind))
+  }
+  /*
+   * Elasticsearch：索引 / 别名 / 数据流三类。
+   * 索引双击进 DSL 工作台（带上索引名）；别名 / 数据流是叶子，只是列出来。
+   */
+  if (d.cat === 'esindex' || d.cat === 'esalias' || d.cat === 'esstream') {
+    return (d.items ?? []).map((it) => ({
+      id: `es:${d.cat}:${d.connId}:${it.name}`,
+      label: it.name,
+      type: (d.cat === 'esindex' ? 'esindex' : 'esalias') as 'esindex' | 'esalias',
+      connId: d.connId,
+      // 数据流本身也是可搜索的索引名，让双击同样能查
+      relKind: it.kind,
+      // 索引没有下级（字段在设置页看），三类都是叶子；给 undefined 会让虚拟树
+      // 把节点当成"还没加载过的可展开节点"，看着像能点开
+      isLeaf: true
+    }))
   }
   /*
    * MongoDB 的函数（system.js）：只读展示源码。
@@ -4374,6 +4586,21 @@ watch(
 )
 
 /**
+ * 连不上和断开是两回事，但树的收尾一样：都要收起 + 丢旧快照。
+ *
+ * 连接失败时 open 里从来没有这条 id，上面那个 watch 看不见任何变化 ——
+ * 展开态就留在原地，底下还挂着上次成功时的旧数据（角色、库……），
+ * 看着像连着，点下去才报「没有会话」。所以 store 在 conn.open 抛错时
+ * 发一个信号，这里接住并收掉对应连接。
+ */
+watch(
+  () => store.connFailed,
+  (f) => {
+    if (f?.id) collapseConn(f.id)
+  }
+)
+
+/**
  * 手动刷新 / DDL 之后的刷新。
  *
  * 以前是给 el-tree 换个 key 整棵树重挂 —— 那会把所有展开状态一起收掉，
@@ -4530,6 +4757,9 @@ function iconKind(
    */
   if (d.type === 'function') return d.relKind === 'procedure' ? 'procedure' : 'schema'
   if (d.type === 'collection') return d.relKind === 'view' ? 'view' : 'table'
+  // ES 索引 / 别名：索引按表画（可查数据），别名按视图画（只读的指向）
+  if (d.type === 'esindex') return 'table'
+  if (d.type === 'esalias') return 'view'
   if (d.type === 'column') return d.primaryKey ? 'key' : 'column'
   if (d.type === 'sequence') return 'sequence'
   if (d.type === 'type') return 'type'
@@ -4710,7 +4940,7 @@ defineExpose({ refresh })
       <div v-if="!store.config.connections.length" class="empty">
         <p>还没有连接</p>
         <el-button size="small" @click="emit('edit', store.blankConnection())">新建第一条连接</el-button>
-        <p class="hint">支持 PostgreSQL / MySQL / 人大金仓 / 达梦 / Redis</p>
+        <p class="hint">支持 PostgreSQL / MySQL / 人大金仓 / 达梦 / Redis / MongoDB / Elasticsearch</p>
       </div>
     </div>
 
@@ -4746,9 +4976,8 @@ defineExpose({ refresh })
             <el-icon><Plus /></el-icon>
             <span>新建查询</span>
           </button>
-          <!-- 「运行 SQL 文件」工具栏没有，保留。 -->
-          <!-- Navicat 连接右键也有「运行 SQL 文件」：整份脚本落到当前会话上；Redis 不认 SQL，藏掉 -->
-          <button v-if="!ctxIsRedisConn" class="ctx-item" @click="ctxRunSqlFile">
+          <!-- 「运行 SQL 文件」工具栏没有，保留。Redis / ES 不认 SQL，藏掉 -->
+          <button v-if="!ctxIsRedisConn && !ctxIsEsConn" class="ctx-item" @click="ctxRunSqlFile">
             <el-icon><Upload /></el-icon>
             <span>运行 SQL 文件…</span>
           </button>
@@ -4765,9 +4994,14 @@ defineExpose({ refresh })
             走 SQL 建库的表单在这儿只会报错。要新库就在下面「新建集合」时写库名，
             或者先用 mongosh 建好 —— 这里不摆一个点了必失败的入口。
           -->
-          <button v-else-if="!ctxIsMongoConn && !ctxIsRedisConn" class="ctx-item" @click="ctxNewDatabase">
+          <button v-else-if="!ctxIsMongoConn && !ctxIsRedisConn && !ctxIsEsConn" class="ctx-item" @click="ctxNewDatabase">
             <DbIcon kind="database" />
             <span>新建数据库</span>
+          </button>
+          <!-- ES：索引直接挂在连接下，新建从这里进 -->
+          <button v-if="ctxIsEsConn" class="ctx-item" @click="ctxEsNewIndex">
+            <DbIcon kind="table" />
+            <span>新建索引</span>
           </button>
           <!--
             用户 / 角色 / 表空间列表不入连接右键：左树上已有这三个层级节点
@@ -4871,6 +5105,27 @@ defineExpose({ refresh })
           <button class="ctx-item danger" @click="ctxDropCollection">
             <el-icon><Delete /></el-icon>
             <span>删除集合</span>
+          </button>
+        </template>
+
+        <!-- Elasticsearch 索引节点：查 / 设计 / 刷 / 删 -->
+        <template v-else-if="ctxMenu.type === 'esindex'">
+          <button class="ctx-item" @click="ctxEsOpenWorkbench">
+            <el-icon><Search /></el-icon>
+            <span>查询文档（DSL）</span>
+          </button>
+          <button class="ctx-item" @click="ctxEsRefresh">
+            <el-icon><Refresh /></el-icon>
+            <span>刷新索引</span>
+          </button>
+          <div class="ctx-sep" />
+          <button class="ctx-item" @click="ctxEsDesignIndex">
+            <el-icon><Setting /></el-icon>
+            <span>编辑索引</span>
+          </button>
+          <button class="ctx-item danger" @click="ctxEsDeleteIndex">
+            <el-icon><Delete /></el-icon>
+            <span>删除索引</span>
           </button>
         </template>
 
@@ -5205,6 +5460,14 @@ defineExpose({ refresh })
             <button class="ctx-item" @click="ctxNewPipeline">
               <el-icon><Plus /></el-icon>
               <span>新建管道</span>
+            </button>
+          </template>
+          <!-- ES 的「索引」分类：新建索引从这里进 -->
+          <template v-else-if="ctxMenu.cat === 'esindex'">
+            <div class="ctx-sep" />
+            <button class="ctx-item" @click="ctxEsNewIndex">
+              <DbIcon kind="table" />
+              <span>新建索引</span>
             </button>
           </template>
           <template v-else-if="ctxMenu.cat === 'view' && ctxCatCanCreate">
