@@ -102,22 +102,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # 打了 tag 才挂 Release，手动跑只出 artifact
-      - name: 上传到 Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          # 交给 GitHub 按 tag 之间的提交自动汇总，省得每次手写
-          generate_release_notes: true
-          files: |
-            release/*.exe
-            release/*.dmg
-            release/*.AppImage
-            release/*.deb
+      # 注意：这里**不再**直接建 Release。三个平台是并行跑的，谁先跑到谁建，
+      # 而 action-gh-release 的 generate_release_notes 是"追加"语义 ——
+      # v0.1.1 的发布说明就被拼成了三段一样的 Full Changelog。
+      # 统一交给下面 release 这个 job 建一次、一次传完。
 
-  # 三个平台都打完之后，汇总生成 latest.json 补传上去。
-  manifest:
-    name: 生成 latest.json
+  # 三个平台都打完之后：建 Release（说明只生成一次）→ 传安装包 → 生成并补传 latest.json。
+  release:
+    name: 建 Release + latest.json
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -141,10 +133,27 @@ jobs:
             --out release/latest.json \
             --notes "ThBD ${GITHUB_REF_NAME#v}"
 
-      - name: 补传到 Release
+      # 建 Release 与上传合成一步：release 只建一次，说明由 GitHub 按 tag 间的提交汇总。
+      # 之前的做法是三个平台各自建一次，结果说明被追加成三段重复的 Full Changelog。
+      - name: 建 Release 并上传全部产物
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" release/latest.json --clobber
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release/*.exe release/*.dmg release/*.AppImage release/*.deb release/latest.json)
+          if [ ${#files[@]} -lt 7 ]; then
+            echo "::error::产物不齐（只有 ${#files[@]} 个，预期 7 个），先看 build 各平台的 artifact"
+            printf '%s\n' "${files[@]}"
+            exit 1
+          fi
+          # 重跑同一个 tag 时 Release 已存在，create 会报错 —— 退回追加附件，别让整次发版失败
+          if ! gh release create "${GITHUB_REF_NAME}" \
+                 --title "ThBD ${GITHUB_REF_NAME#v}" \
+                 --generate-notes \
+                 "${files[@]}"; then
+            gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
+          fi
 
       # 把清单也留一份在 artifact 里，出问题时不用去翻 Release
       - uses: actions/upload-artifact@v4
