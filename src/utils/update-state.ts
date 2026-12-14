@@ -20,8 +20,15 @@ function plain<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T
 }
 
-export function formatSize(n: number, withUnit = true): string {
-  if (!n || n < 0) return withUnit ? '—' : '0'
+/**
+ * 字节数 → 人类可读。**永远带单位**。
+ *
+ * 之前有个 `withUnit=false` 的开关，用于"省掉重复单位"，结果界面上出现
+ * "561 / 89.0" 这种既不知道量级也不知道单位的写法。单位是这几个数字唯一的
+ * 意义来源，没有正当的省略场景，索性去掉这个参数。
+ */
+export function formatSize(n: number): string {
+  if (!n || n < 0) return '—'
   const units = ['B', 'KB', 'MB', 'GB']
   let i = 0
   let v = n
@@ -30,7 +37,7 @@ export function formatSize(n: number, withUnit = true): string {
     i += 1
   }
   const text = i === 0 ? String(Math.round(v)) : v.toFixed(v >= 100 ? 0 : 1)
-  return withUnit ? `${text} ${units[i]}` : text
+  return `${text} ${units[i]}`
 }
 
 export function formatSpeed(bytesPerSec: number): string {

@@ -469,11 +469,40 @@ function sqlLiteral(v: Cell, dataType: string): string {
   if (v === null || v === undefined) return 'null'
   const t = (dataType || '').trim()
   const s = String(v)
+  // 数组列：格子里的 `[1,2]` 得写成 PG 认的 `'{1,2}'`，
+  // 否则复制出去的 insert 一执行就报 malformed array literal
+  if (isArrayCol(t)) return "'" + arraySqlText(s).replace(/'/g, "''") + "'"
   if (BOOL_TYPES.test(t)) {
     return s.toLowerCase() === 'true' || s === '1' || s.toLowerCase() === 't' ? 'true' : 'false'
   }
   if (NUM_TYPES.test(t) && /^-?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(s)) return s
   return "'" + s.replace(/'/g, "''") + "'"
+}
+
+/**
+ * 数组值的文本 → PG 数组字面量的**内层**（不含外层单引号）。
+ *
+ * 写库那条路走主进程的 arrayLiteral（按方言分支，MySQL / 达梦原样放行）；
+ * 这里只服务「复制为 insert 语句」这一处纯文本生成，能出数组的只有 PG 系，
+ * 所以不做方言判断。两边的格式必须一致，改一处记得看另一处。
+ */
+function arraySqlText(s: string): string {
+  const text = s.trim()
+  if (text.startsWith('{') && text.endsWith('}')) return text
+  try {
+    const arr = JSON.parse(text)
+    if (Array.isArray(arr)) return '{' + arr.map(arrayElemText).join(',') + '}'
+  } catch {
+    /* 不是 JSON：原样交出去，让数据库自己报错 */
+  }
+  return text
+}
+
+function arrayElemText(v: unknown): string {
+  if (v === null || v === undefined) return 'NULL'
+  if (Array.isArray(v)) return '{' + v.map(arrayElemText).join(',') + '}'
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+  return '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
 }
 
 /** 选中的行 → 一条条 insert，一次复制走 */
@@ -2006,6 +2035,16 @@ const NUM_TYPES =
 const BOOL_TYPES = /^(bool|boolean)$/i
 
 /**
+ * 数组列（PG / 金仓：`int8[]`、`numeric[][]`，系统表里的内部名是 `_int4`）。
+ *
+ * 必须比数值列先判：`int8[]` 以 `int` 开头，会被 NUM_TYPES 当成数值列，
+ * 于是 `[1,2]` 一提交就报"不是合法的数值" —— 这一类格子在界面上根本改不了。
+ */
+function isArrayCol(t: string): boolean {
+  return t.endsWith('[]') || t.startsWith('_')
+}
+
+/**
  * 输入框里的文字 → 要写进库里的值。
  *
  * 留空一律当 NULL：编辑框空着时的占位符就写着 NULL，用户不会误以为是空字符串。
@@ -2068,6 +2107,28 @@ function tzValueFor(col: ColumnMeta | undefined, value: Cell): Cell {
 function parseCell(col: ColumnMeta, text: string): Cell {
   if (text.trim() === '') return null
   const t = (col.dataType || '').trim()
+
+  /*
+   * 数组列：不套标量校验，但要求是**列表**。
+   *
+   * 屏幕上这一格显示的就是 `[1,2]`（驱动把 JS 数组 JSON 化了），所以默认按 JSON 数组收；
+   * 顺手也认 `{1,2}` —— 那是 PG 自己的数组语法，用惯了 psql 的人会直接这么敲。
+   * 返回原文，怎么变成本地字面量由主进程按方言决定（见 db-manager 的 arrayLiteral）。
+   */
+  if (isArrayCol(t)) {
+    const s = text.trim()
+    if (s.startsWith('{') && s.endsWith('}')) return s
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(s)
+    } catch {
+      throw new Error(`「${text}」不是合法的数组：填 [1,2] 这种写法，或者 {1,2}`)
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error(`「${text}」不是合法的数组：要一个用方括号包起来的列表`)
+    }
+    return s
+  }
 
   if (BOOL_TYPES.test(t)) {
     const s = text.trim().toLowerCase()
@@ -2200,16 +2261,22 @@ async function commitChanges(): Promise<void> {
   }
   const keyIndex = (column: string): number =>
     store.tableMeta?.keyColumns.indexOf(column) ?? -1
+  /*
+   * 数组列的写法和标量不同（主进程要拼 `{1,2}` 而不是 `'[1,2]'`），
+   * 所以把列类型一路带下去 —— 主进程没有列元数据，为了一个类型再查系统表不值当。
+   */
+  const typeOfDraft = (d: Draft): string | undefined => props.result.columns[d.ci]?.dataType
 
   const edits: {
     column: string
     value: Cell
     bin?: string
+    dataType?: string
     keyValues: Cell[]
     matchRow?: { column: string; value: Cell }[]
   }[] = []
   /** 新增行：负行号 → 要写进 insert 的列值 */
-  const inserts: { column: string; value: Cell; bin?: string }[][] = []
+  const inserts: { column: string; value: Cell; bin?: string; dataType?: string }[][] = []
   /** 要删的行：定位信息 */
   const deletes: { keyValues: Cell[]; matchRow?: { column: string; value: Cell }[] }[] = []
 
@@ -2217,7 +2284,12 @@ async function commitChanges(): Promise<void> {
     // 新增行的草稿归 insert，不参与定位
     if (isNewRow(row)) {
       inserts.push(
-        ds.map((d) => ({ column: d.column, value: d.write ?? d.value, bin: d.bin }))
+        ds.map((d) => ({
+          column: d.column,
+          value: d.write ?? d.value,
+          bin: d.bin,
+          dataType: typeOfDraft(d)
+        }))
       )
       continue
     }
@@ -2245,6 +2317,7 @@ async function commitChanges(): Promise<void> {
         // 定位值（keyValues / matchRow）仍旧用显示值，只有 set 的值走 write
         value: d.write ?? d.value,
         bin: d.bin,
+        dataType: typeOfDraft(d),
         keyValues: [...keys],
         matchRow: matchRow.length ? matchRow.map((c) => ({ ...c })) : undefined
       })

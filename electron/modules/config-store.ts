@@ -30,8 +30,11 @@ const DEFAULT_CONFIG: AppConfig = {
  *
  * 老配置文件里还留着 `maxRows` / `mapLimit`，加载时剔掉、保存时不再写回 ——
  * 否则这两个键会跟着配置一直漂下去，将来有人再读到会以为还有这个开关。
+ *
+ * `closeToTray` 是中途出现过又撤掉的开关（关窗收托盘改成固定行为）。已经存成
+ * `false` 的配置必须剔掉，否则用户手改配置文件关掉它也不会生效，反而更难排查。
  */
-const RETIRED_SETTINGS = ['maxRows', 'mapLimit'] as const
+const RETIRED_SETTINGS = ['maxRows', 'mapLimit', 'closeToTray'] as const
 
 /**
  * 配置文件落在 userData 目录，不跟随安装目录，卸载重装不丢。

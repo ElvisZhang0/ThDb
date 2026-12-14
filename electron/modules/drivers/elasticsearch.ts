@@ -190,11 +190,13 @@ export class ElasticsearchDriver implements DbDriver {
       return {
         statement: sql,
         columns: [
-          { name: '_id', type: 'text' },
-          { name: '_index', type: 'text' },
-          { name: '_score', type: 'float8' },
-          { name: '_source', type: 'json' }
-        ] as QueryResult['columns'],
+          // 注意字段名是 dataType（见 types.ts 的 ColumnMeta），不是 type ——
+          // 写成 type 编译期会被 `as` 吃掉，运行期拿到的列元信息里就没有类型了
+          { name: '_id', dataType: 'text' },
+          { name: '_index', dataType: 'text' },
+          { name: '_score', dataType: 'float8' },
+          { name: '_source', dataType: 'json' }
+        ],
         rows,
         rowCount: rows.length,
         durationMs: Date.now() - started
@@ -227,7 +229,8 @@ export class ElasticsearchDriver implements DbDriver {
 
   async tables(): Promise<TableInfo[]> {
     const list = await this.listIndices()
-    return list.map((i) => ({ schema: '', name: i.name, type: 'INDEX' } as TableInfo))
+    // kind 而不是 type（TableInfo 的字段名），否则界面拿不到图标分类
+    return list.map((i) => ({ schema: '', name: i.name, kind: 'INDEX' }))
   }
 
   async columns(_database: string | undefined, _schema: string, table: string): Promise<ColumnInfo[]> {

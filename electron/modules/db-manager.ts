@@ -3922,8 +3922,12 @@ function dropMetaCache(sessionId: string, database?: string): void {
  *
  * 不走占位符是因为驱动层只暴露 `query(sql)`，没有 param 通道；
  * 所有值都得在这里手工转义，所以三种基本类型各管一段，字符串一律走 quoteLiteral。
+ *
+ * `dataType` 只影响数组列：界面上看到的是 `[1,2]`（驱动把 JS 数组 JSON 化了），
+ * 而 PG 认的数组文本格式是 `{1,2}` —— 原样当字符串写进去会报
+ * `malformed array literal`，所以得先转一道。见 arrayLiteral()。
  */
-function literalOf(kind: DbKind, v: Cell): string {
+function literalOf(kind: DbKind, v: Cell, dataType?: string): string {
   if (v === null || v === undefined) return 'NULL'
   if (typeof v === 'boolean') {
     // MySQL / SQL Server / Oracle 都没有真正的 boolean，一律用 1/0（Oracle 里存 NUMBER(1)）
@@ -3935,7 +3939,65 @@ function literalOf(kind: DbKind, v: Cell): string {
     if (!Number.isFinite(v)) throw new Error(`不能写入非有限数值：${String(v)}`)
     return String(v)
   }
+  if (isArrayType(dataType)) return arrayLiteral(kind, v)
   return quoteLiteral(v)
+}
+
+/** PG 系的数组类型：声明上是 `int8[]` / `numeric[][]`，系统表里偶尔是 `_int4` 这种内部名 */
+function isArrayType(t?: string): boolean {
+  if (!t) return false
+  const s = t.trim()
+  return s.endsWith('[]') || s.startsWith('_')
+}
+
+/**
+ * 数组值 → 各家认的数组字面量。
+ *
+ * 界面上的数组值是 JSON（`toCell()` 把驱动返回的 JS 数组 JSON.stringify 了），
+ * 而 PG / 金仓吃的是 `{1,2}` / `{"a","b"}`，两种写法必须在这里对齐。
+ * 识别到用户直接写了 `{…}` 就原样放行 —— 那是数据库自己的语法，
+ * 多维、空值、带引号的元素都由它自己解析，不要再转一遍。
+ *
+ * 元素一律加双引号（除了 NULL / 数字）：引号在 PG 数组输入里只表示"这是个字符串"，
+ * 落到 int8[] 上会再按列类型转，所以 `'{"1","2"}'` 写进 int8[] 完全合法；
+ * 而 int8 的大整数在 pg 驱动里本来就是字符串，一刀切加引号正好保住精度。
+ */
+function arrayLiteral(kind: DbKind, v: Cell): string {
+  const text = String(v).trim()
+  // MySQL / SQL Server 没有数组类型，达梦 / Oracle 的 VARRAY 也不是这套写法：
+  // 不猜，原样交给数据库报错，比写进去一个错的形状安全
+  if (MYSQL_LIKE.has(kind) || kind === 'mssql' || kind === 'dm' || kind === 'oracle') {
+    return quoteLiteral(text)
+  }
+  if (text.startsWith('{') && text.endsWith('}')) return quoteLiteral(text)
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error(`「${text}」不是合法的数组：填 [1,2] 这种写法，或者 {1,2}`)
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error(`「${text}」不是合法的数组：要一个用方括号包起来的列表`)
+  }
+  return quoteLiteral(`{${parsed.map(pgArrayElem).join(',')}}`)
+}
+
+/** 数组里的一个元素。嵌套数组（`numeric[][]`）靠递归摊平 */
+function pgArrayElem(v: unknown): string {
+  if (v === null || v === undefined) return 'NULL'
+  if (Array.isArray(v)) return `{${v.map(pgArrayElem).join(',')}}`
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) throw new Error(`数组里不能有 ${String(v)}`)
+    // JSON 解析出来已经不是整数了，说明原文超过了 2^53，静默写下去就是错数据
+    if (!Number.isSafeInteger(v) && Number.isInteger(v)) {
+      throw new Error(`数组里的整数 ${v} 超出精度，请改用 {…} 原生写法输入`)
+    }
+    return String(v)
+  }
+  if (typeof v === 'boolean') return v ? 't' : 'f'
+  // 反斜杠和双引号是 PG 数组文本里仅有的两个转义字符
+  return `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
 /**
@@ -4041,7 +4103,7 @@ async function whereOf(
       const t = typeOf.get(c.column)
       // 查不到类型的列保守留下：真报错时库里会指出是哪一列，比静默少定位一列安全
       if (!t) return true
-      return !NO_EQ_TYPE.test(t) && !t.endsWith('[]')
+      return !NO_EQ_TYPE.test(t) && !isArrayType(t)
     })
   } catch {
     /* 拿不到列类型就用全部列，交给数据库报错 */
@@ -4076,7 +4138,9 @@ async function buildUpdateSql(d: DbDriver, upd: CellUpdate): Promise<string> {
   const ident = tableIdent(kind, upd)
   const where = await whereOf(d, upd, { skipColumn: upd.column, verb: '改' })
   // bin 优先：那是「导入文件」给的真实字节，value 只是界面上那句摘要
-  const val = upd.bin !== undefined ? binLiteral(kind, upd.bin) : literalOf(kind, upd.value)
+  const val = upd.bin !== undefined
+    ? binLiteral(kind, upd.bin)
+    : literalOf(kind, upd.value, upd.dataType)
   return `update ${ident} set ${quoteIdent(kind, upd.column)} = ${val} where ${where}`
 }
 
@@ -4114,7 +4178,7 @@ function buildInsertSql(d: DbDriver, ins: RowInsert): string {
   }
   const cols = ins.values.map((v) => quoteIdent(kind, v.column)).join(', ')
   const vals = ins.values
-    .map((v) => (v.bin !== undefined ? binLiteral(kind, v.bin) : literalOf(kind, v.value)))
+    .map((v) => (v.bin !== undefined ? binLiteral(kind, v.bin) : literalOf(kind, v.value, v.dataType)))
     .join(', ')
   return `insert into ${ident} (${cols}) values (${vals})`
 }

@@ -2966,10 +2966,12 @@ export const useAppStore = defineStore('app', () => {
       column: string
       value: Cell
       bin?: string
+      /** 列类型：数组列要靠它决定字面量写法（`{1,2}` 而不是 `'[1,2]'`） */
+      dataType?: string
       keyValues: Cell[]
       matchRow?: { column: string; value: Cell }[]
     }[]
-    inserts: { column: string; value: Cell; bin?: string }[][]
+    inserts: { column: string; value: Cell; bin?: string; dataType?: string }[][]
     deletes: {
       keyValues: Cell[]
       matchRow?: { column: string; value: Cell }[]
@@ -2997,14 +2999,20 @@ export const useAppStore = defineStore('app', () => {
           column: e.column,
           value: e.value,
           // 二进制列的真实字节（base64）：主进程按各家语法写成十六进制字面量
-          bin: e.bin
+          bin: e.bin,
+          dataType: e.dataType
         })),
         inserts: input.inserts.map((values) => ({
           database: t.database,
           schema: t.schema,
           table: t.table,
           // 同样要拷：这些值是从响应式数组里挑出来的
-          values: values.map((v) => ({ column: v.column, value: v.value, bin: v.bin }))
+          values: values.map((v) => ({
+            column: v.column,
+            value: v.value,
+            bin: v.bin,
+            dataType: v.dataType
+          }))
         })),
         deletes: input.deletes.map((d) => ({
           database: t.database,
@@ -3097,6 +3105,8 @@ export const useAppStore = defineStore('app', () => {
   async function commitCell(args: {
     column: string
     value: Cell
+    /** 列类型：数组列要靠它拼 `{1,2}`，否则会当普通字符串写进去 */
+    dataType?: string
     keyValues: Cell[]
     /** 无主键（视图）时定位用的整行值 */
     matchRow?: { column: string; value: Cell }[]
@@ -3119,7 +3129,8 @@ export const useAppStore = defineStore('app', () => {
         keyValues: [...args.keyValues],
         matchRow: args.matchRow?.map((c) => ({ column: c.column, value: c.value })),
         column: args.column,
-        value: args.value
+        value: args.value,
+        dataType: args.dataType
       })
     )
   }

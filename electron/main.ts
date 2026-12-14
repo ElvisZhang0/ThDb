@@ -1,4 +1,16 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, clipboard, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  Notification,
+  clipboard,
+  shell,
+  Tray
+} from 'electron'
 import type { WebContents } from 'electron'
 import fs from 'node:fs'
 import { isDumpArchive, unpackDump } from './modules/archive'
@@ -317,9 +329,119 @@ function createWindow(): void {
     void mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))
   }
 
+  /*
+   * 关闭窗口 ≠ 退出程序（固定行为，不提供开关）。
+   *
+   * 数据库工具常常是"开着备查"的：用户关掉窗口去干别的，回来还想接着用同一个会话
+   * —— 连接、未保存的 SQL、结果集都在内存里。所以把窗口收进托盘、进程留着；
+   * 真要退出走托盘右键菜单里的「退出 ThBD」。
+   *
+   * 三个必须守住的点：
+   * ① quitting 置位后不能再拦，否则 app.quit() 会被自己的 preventDefault 弹回来，
+   *    程序关不掉，只能去任务管理器杀进程。
+   * ② 托盘建不出来（Linux 缺 appindicator、图标路径取不到）时**不能**拦，
+   *    否则窗口一关就彻底消失，连任务栏都没有，用户只能杀进程。
+   * ③ 重复关闭不重复建 Tray —— 每次 new Tray 都会在托盘区多叠一个图标。
+   */
+  mainWindow.on('close', (e) => {
+    if (quitting) return
+    const t = ensureTray()
+    if (!t) return
+    e.preventDefault()
+    mainWindow?.hide()
+    hintToTray(t)
+  })
+
   mainWindow.on('closed', () => {
     mainWindow = null
   })
+}
+
+/* -------------------------------------------------------------------- 托盘 */
+
+/** 托盘图标。见 createWindow 里 close 处理的注释 */
+let tray: Tray | null = null
+/** 退出流程已开始：close 事件一律放行 */
+let quitting = false
+/** 本次运行是否已经提示过"窗口收到托盘了" —— 只提示一次，别每次关窗都糊一脸 */
+let trayHinted = false
+
+/** 显示并聚焦主窗口；窗口已经销毁就重建（托盘点两下的兜底） */
+function showMainWindow(): void {
+  if (!mainWindow) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  if (!mainWindow.isVisible()) mainWindow.show()
+  mainWindow.focus()
+}
+
+function ensureTray(): Tray | null {
+  if (tray) return tray
+  /*
+   * 托盘图标用 32px 那档 png，不用 256px 的 icon.ico：
+   * 托盘区在 100% 缩放下只画 16px，256 图缩下去边缘会糊；32 缩到 16 仍然干净，
+   * 125% / 150% 缩放时也够用。图标路径跟窗口图标同一个来源：打包后
+   * __dirname = app.asar/dist-electron，两个文件都在 electron-builder 的 files 白名单里。
+   */
+  const candidates = [
+    path.join(__dirname, '../build/icons/32x32.png'),
+    path.join(__dirname, '../build/icon.ico')
+  ]
+  const iconPath = candidates.find((p) => fs.existsSync(p))
+  if (!iconPath) {
+    console.warn('[tray] 找不到托盘图标，关窗将直接退出：', candidates.join(' | '))
+    return null
+  }
+  const image = nativeImage.createFromPath(iconPath)
+  if (image.isEmpty()) {
+    console.warn('[tray] 托盘图标读不到，关窗将直接退出：', iconPath)
+    return null
+  }
+  try {
+    tray = new Tray(image)
+  } catch (err) {
+    console.warn('[tray] 托盘创建失败（Linux 缺 appindicator？），关窗将直接退出', err)
+    return null
+  }
+  tray.setToolTip('ThBD · 单击打开')
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '打开 ThBD', click: () => showMainWindow() },
+      { type: 'separator' },
+      {
+        label: '退出 ThBD',
+        click: () => {
+          // 先置位再 quit：不然 close 事件会把它拦回托盘
+          quitting = true
+          app.quit()
+        }
+      }
+    ])
+  )
+  // 单击就打开：Windows 上托盘图标点一下没反应是很反直觉的（右键才是菜单）
+  tray.on('click', () => showMainWindow())
+  tray.on('double-click', () => showMainWindow())
+  return tray
+}
+
+/** 第一次收进托盘时告诉用户去哪儿找它，否则"关掉就没了"的错觉会一直在 */
+function hintToTray(t: Tray): void {
+  if (trayHinted) return
+  trayHinted = true
+  const title = 'ThBD 还在后台运行'
+  const content = '窗口已收到托盘。单击图标可以再打开，右键菜单里可以退出。'
+  try {
+    // 气球提示从托盘图标里冒出来，指向性比系统通知强
+    if (process.platform === 'win32') {
+      t.displayBalloon({ title, content })
+      return
+    }
+  } catch {
+    /* 气球被系统策略挡掉就退回通知，别为了提示把关闭流程搞崩 */
+  }
+  if (Notification.isSupported()) new Notification({ title, body: content }).show()
 }
 
 /* -------------------------------------------------------------------- IPC */
@@ -1185,9 +1307,9 @@ if (!hasLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (!mainWindow) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.focus()
+    // 窗口可能正收在托盘里（isVisible=false）：只 focus 等于什么都没发生，
+    // 用户会以为"点第二次没反应"，所以走 showMainWindow 一并 show 出来
+    showMainWindow()
   })
 
   app.whenReady().then(() => {
@@ -1212,18 +1334,35 @@ if (!hasLock) {
 
     registerIpc()
     createWindow()
+    // 托盘图标从启动就在，不是等第一次关窗才冒出来 ——
+    // "常驻"意味着用户在托盘区能随时看到它、右键能直接退出
+    ensureTray()
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      // macOS 点 Dock 图标：窗口可能只是藏起来了，不该重建一个新窗口
+      showMainWindow()
     })
   })
 
   app.on('window-all-closed', () => {
+    /*
+     * 托盘常驻时窗口全关也不退出（用户是"收起"不是"关掉"）。
+     * quitting 已置位说明是托盘菜单 / 系统发起的退出，必须放行。
+     */
+    if (!quitting && tray) return
     if (process.platform !== 'darwin') app.quit()
   })
 
   // 退出前把连接全关了，否则数据库那边会挂着一堆空闲会话直到超时
   app.on('before-quit', () => {
+    // 先置位：quit 过程中每个窗口都会收到 close，不置位会被"收托盘"拦回去
+    quitting = true
     void closeAll()
+  })
+
+  // 进程真要退了就把图标摘掉，否则 Windows 上会留一个"幽灵图标"直到鼠标划过
+  app.on('will-quit', () => {
+    tray?.destroy()
+    tray = null
   })
 }

@@ -316,6 +316,12 @@ export interface AppSettings {
    * 留空走内置的三条通道（直连 GitHub + 两个国内加速）。
    */
   updateFeed?: string
+  /*
+   * 这里没有「关闭时收到托盘」的开关，是有意的：
+   * 关窗收托盘是固定行为 —— 数据库工具常常"开着备查"，关掉窗口把连接、
+   * 未保存的 SQL、结果集全丢掉，代价比留个托盘图标大得多。
+   * 真要退出走托盘右键菜单；托盘建不出来时自动退回"关窗即退出"。
+   */
 }
 
 /* --------------------------------------------------------------- 检查更新 */
@@ -2434,6 +2440,13 @@ export interface CellUpdate {
    * 既不能当文本写进去，也不能拿它跟原值比"改没改"。
    */
   bin?: string
+  /**
+   * 这一列的类型（`int8[]` / `text[]` / `numeric` …），只用来判断"值该按数组字面量写"。
+   *
+   * 界面本来就有列元数据，顺手带下来是一次 IPC 冗余；不给的话主进程得为了
+   * 一个类型再查一遍系统表。**可选** —— 缺了按标量处理，行为跟以前完全一样。
+   */
+  dataType?: string
 }
 
 /**
@@ -2502,7 +2515,7 @@ export interface RowInsert {
   schema: string
   table: string
   /** `bin` 同 CellUpdate：二进制列走它，`value` 只留给界面显示 */
-  values: { column: string; value: Cell; bin?: string }[]
+  values: { column: string; value: Cell; bin?: string; dataType?: string }[]
 }
 
 /** 删一行：定位方式与 update 完全一致（有主键按主键，没有就整行乐观锁） */

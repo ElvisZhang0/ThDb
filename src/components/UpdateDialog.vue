@@ -38,7 +38,8 @@ const feed = computed(() => r.value?.feed || feedLabel(store.config.settings.upd
 const assetLabel = computed(() => {
   const a = r.value?.asset
   if (!a) return ''
-  const size = a.size ? ` · ${formatSize(a.size, false)}` : ''
+  // 带上单位：只给裸数字（"89.0"）用户没法判断是 89 字节还是 89MB
+  const size = a.size ? ` · ${formatSize(a.size)}` : ''
   return `${a.format}${size}`
 })
 
@@ -157,9 +158,13 @@ const busy = computed(
           <div v-if="updateState.downloading || updateState.installing" class="progress">
             <el-progress :percentage="pct" :stroke-width="6" :show-text="false" />
             <div class="pmeta">
+              <!--
+                两边都要带单位：进度早期是 B/KB、总量是 MB，剥掉单位就成了
+                "561 / 89.0"，看不出是 561 字节还是 561KB，也不知道 89.0 是什么。
+              -->
               <span class="mono">
-                {{ formatSize(updateState.progress.transferred, false) }} /
-                {{ formatSize(updateState.progress.total, false) }}
+                {{ formatSize(updateState.progress.transferred) }} /
+                {{ formatSize(updateState.progress.total) }}
               </span>
               <span class="mono">{{ formatSpeed(updateState.progress.speed) }}</span>
               <span class="mono">{{ pct }}%</span>
