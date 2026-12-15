@@ -146,9 +146,18 @@ function closeMenu(): void {
   menu.value = null
 }
 
-function menuAction(fn: () => void): void {
+/**
+ * 右键菜单项的统一出口：先关菜单，再干活。
+ *
+ * **id 必须当参数传进来，不能在回调里现读 `menu.id`。**
+ * 关菜单会把 `menu.value` 置成 null，而回调体是**之后**才执行的 ——
+ * 在回调里写 `menu!.id` 读到的是 `null.id`，抛 TypeError 之后 emit 根本发不出去，
+ * 表现就是"菜单能弹、点哪项都没反应"（四项里最先炸的就是它，
+ * 所以看起来像"部分项无效"）。
+ */
+function menuAction(id: string, fn: (id: string) => void): void {
   closeMenu()
-  fn()
+  fn(id)
 }
 
 /* ------------------------------------------------------- 全部标签下拉 */
@@ -293,15 +302,15 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMouseDown))
       class="ctx"
       :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
     >
-      <button class="ctx-item" @click="menuAction(() => askClose(menu!.id))">关闭</button>
-      <button class="ctx-item" @click="menuAction(() => emit('close-others', menu!.id))">
+      <button class="ctx-item" @click="menuAction(menu.id, askClose)">关闭</button>
+      <button class="ctx-item" @click="menuAction(menu.id, (id) => emit('close-others', id))">
         关闭其它标签
       </button>
-      <button class="ctx-item" @click="menuAction(() => emit('close-right', menu!.id))">
+      <button class="ctx-item" @click="menuAction(menu.id, (id) => emit('close-right', id))">
         关闭右侧标签
       </button>
       <div class="ctx-sep" />
-      <button class="ctx-item danger" @click="menuAction(() => emit('close-all'))">
+      <button class="ctx-item danger" @click="menuAction(menu.id, () => emit('close-all'))">
         全部关闭
       </button>
     </div>

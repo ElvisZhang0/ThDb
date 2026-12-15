@@ -1840,7 +1840,7 @@ async function doImport(): Promise<void> {
         {{ updateChip.text }}
       </button>
 
-      <span class="s-item dim">v{{ store.info?.version ?? '0.1.2' }}</span>
+      <span class="s-item dim">v{{ store.info?.version ?? '0.1.3' }}</span>
     </footer>
 
     <!-- ------------------------------------------------ 设置 -->
@@ -1882,7 +1882,7 @@ async function doImport(): Promise<void> {
     <el-dialog v-model="aboutOpen" title="关于 ThBD" width="480px">
       <div class="about">
         <div class="logo">ThBD</div>
-        <p class="ver">版本 {{ store.info?.version ?? '0.1.2' }}</p>
+        <p class="ver">版本 {{ store.info?.version ?? '0.1.3' }}</p>
         <p class="desc">数据库管理工具：连接树、SQL 编辑器、结果表格。<br />支持 PostgreSQL / MySQL / 人大金仓 KingBase / 达梦 DM。</p>
         <div class="drivers">
           <div v-for="d in store.info?.drivers ?? []" :key="d.kind" class="drv">

@@ -1475,7 +1475,8 @@ export const useAppStore = defineStore('app', () => {
     return tab
   }
 
-  function closeTab(id: string): void {    const i = tabs.value.findIndex((t) => t.id === id)
+  function closeTab(id: string): void {
+    const i = tabs.value.findIndex((t) => t.id === id)
     if (i < 0) return
     tabs.value.splice(i, 1)
     if (activeTabId.value !== id) return

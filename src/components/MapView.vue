@@ -14,7 +14,7 @@
  * 的期待就是和看表时一样的操作、一样的括号、一样的 AND/OR。两套 UI 会变成
  * 两套行为，最后只有开发者分得清哪边支持什么。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import FilterBar from './FilterBar.vue'
 import MapCanvas from './MapCanvas.vue'
 import { useAppStore, type MapFeatureItem } from '../stores/app'
@@ -240,20 +240,192 @@ const sridNoTransformText = computed(() => {
 
 function pickField(name: string): void {
   if (!state.value || state.value.field === name) return
-  selected.value = null
+  closePop()
   void store.setMapField(name)
 }
 
 function refresh(): void {
-  selected.value = null
+  closePop()
   void store.reloadMap()
 }
 
-/** 弹窗里的属性值：null 显示成灰色 ∅，长文本截断（完整值靠悬停 title） */
+/**
+ * 弹窗里的属性值：null / 空值就留白（""），不打占位符号。
+ *
+ * 之前显示 ∅ —— 这个符号不是人人都认得，一堆空列排下来满屏 ∅ 更像渲染坏了，
+ * 而且用户就是按"空着"来理解数据库里的 null 的。长文本截断靠 CSS，完整值在 title。
+ */
 function showVal(v: unknown): string {
-  if (v === null || v === undefined) return '∅'
+  if (v === null || v === undefined) return ''
   if (typeof v === 'boolean') return v ? 'true' : 'false'
   return String(v)
+}
+
+/* ------------------------------------------------------- 属性弹窗的位置 */
+
+/**
+ * 属性弹窗跟着图斑走，中心对着点击处、开在上方，像一条 ToolTip。
+ *
+ * 原来的位置是"和右下角那排控件一起排"的产物 —— 控件搬去右下之后顺手挂上去的，
+ * 结果是点哪个图斑都得扭头去看屏幕另一个角，尤其左下 / 左上那些点，
+ * 视线要横跨整个地图。现在锚在点击处、水平居中、开在图斑上方。
+ *
+ * 锚点来自 MapCanvas（它才知道世界坐标 ↔ 屏幕像素怎么换），这里只负责摆放。
+ * 三个必须守住的点：
+ * ① 上方放不下（点画布顶部那排图斑）才翻到下方 —— 翻的时候箭头跟着换朝向，
+ *    否则箭头会指反方向，比没有箭头更误导。
+ * ② 收边之后弹窗会偏离锚点，所以箭头单独定位：跟着 left 的收边量一起平移，
+ *    始终指着点击的那个点，而不是弹窗自己的中心。
+ * ③ **属性多到放不下时压矮弹窗，不挪它**。靠锚点那条边必须钉在 POP_GAP 上，
+ *    整块上下收边会让箭头离开图斑、指到旁边空地 —— 这正是"字段一多箭头就不准"的病根。
+ */
+const anchor = ref<{ x: number; y: number } | null>(null)
+const popEl = ref<HTMLDivElement | null>(null)
+const stageEl = ref<HTMLElement | null>(null)
+/** 画布可视区：决定往哪边翻、左右最多能放到哪 */
+const stageW = ref(0)
+const stageH = ref(0)
+/** 弹窗高度（内容决定）：测一次用于判断上方放不放得下，属性条数变了会重测 */
+const popH = ref(0)
+/**
+ * 高度量到之前先藏着。
+ *
+ * 真高度要等渲染完才知道，可位置一渲染就得给（否则第一帧是错的）。先拿兜底高度摆、
+ * 量完再摆一次，属性多的图斑会看到弹窗"先冒出来再跳一下"；藏到量完只多一帧，但不跳。
+ */
+const popReady = ref(false)
+
+/** 弹窗宽度，必须和 .mv-pop 的 width 一致 */
+const POP_W = 268
+/** 弹窗和锚点之间留的缝：正好容下箭头，再近就盖住图斑本身的边 */
+const POP_GAP = 12
+/** 箭头离弹窗左右边缘的最小留白：贴到圆角上会看着像歪了 */
+const ARROW_INSET = 16
+/** 画布四周的安全边：贴边会被 .mv-stage 的 overflow: hidden 切掉 */
+const EDGE = 6
+/** 两侧都放不下时弹窗最少留这么高（约等于标题栏）：再矮就只剩一条线，不如不显示 */
+const MIN_POP_H = 64
+
+/**
+ * 算摆放，返回 null 表示还没锚点。
+ *
+ * 抽成函数是因为样式和箭头朝向读的是同一套判断 —— 分成两处算，
+ * 早晚会有一天弹窗在上、箭头朝上，看着像坏了。
+ *
+ * 核心不变量：**靠锚点那条边 = 锚点 ∓ POP_GAP**，箭头尖就落在图斑旁边几像素。
+ * 空间不够时改的是 maxH（弹窗高度），不是 top。
+ */
+function placement(): {
+  left: number
+  top: number
+  arrowX: number
+  below: boolean
+  maxH: number
+} | null {
+  const a = anchor.value
+  if (!a) return null
+  const w = stageW.value || 900
+  const h = stageH.value || 600
+  const ph = popH.value || 220
+
+  // 锚点上下各能匀出多少（都要扣掉缝隙和画布安全边）
+  const spaceAbove = a.y - POP_GAP - EDGE
+  const spaceBelow = h - EDGE - (a.y + POP_GAP)
+
+  // 上方优先：ToolTip 的常规位置，而且点图斑时视线往上抬比往下自然（下方常被控件占着）。
+  // 上方放不下再看下方；两边都放不下就挑宽的那边，靠压缩高度收场（见 maxH）。
+  const below = ph <= spaceAbove ? false : ph <= spaceBelow ? true : spaceBelow > spaceAbove
+  const room = Math.max(MIN_POP_H, below ? spaceBelow : spaceAbove)
+  // 兜底的 62% 画布高度：属性几十条时别把整张地图糊住，超出的部分内部滚动
+  const maxH = Math.min(ph, room, Math.round(h * 0.62))
+
+  const top = below ? a.y + POP_GAP : a.y - POP_GAP - maxH
+  // 兜底：room 被抬到 MIN_POP_H 时（画布极矮）才会生效，最多差 MIN_POP_H
+  const clampedTop = Math.min(Math.max(EDGE, top), Math.max(EDGE, h - maxH - EDGE))
+
+  // 水平居中在锚点上；出界就收边，箭头自己再追过去（见 arrowX）
+  const left = Math.min(Math.max(EDGE, a.x - POP_W / 2), Math.max(EDGE, w - POP_W - EDGE))
+  const arrowX = Math.min(Math.max(ARROW_INSET, a.x - left), POP_W - ARROW_INSET)
+
+  return { left, top: clampedTop, arrowX, below, maxH }
+}
+
+const popBelow = computed(() => placement()?.below ?? false)
+
+const popStyle = computed(() => {
+  const p = placement()
+  if (!p) return { left: '0px', top: '0px', visibility: 'hidden' as const }
+  return {
+    left: `${Math.round(p.left)}px`,
+    top: `${Math.round(p.top)}px`,
+    // 属性特别多的图斑靠它压矮（内容自己滚），而不是整块上移（见 placement ③）
+    maxHeight: `min(60vh, ${Math.round(p.maxH)}px)`,
+    // 箭头位置走自定义属性：CSS 里只有它知道箭头多大，JS 只负责给个 x
+    '--pop-arrow-x': `${Math.round(p.arrowX)}px`,
+    visibility: popReady.value ? ('visible' as const) : ('hidden' as const)
+  }
+})
+
+/** 点选了一个要素：内容与锚点一起换，两者必须同源，否则弹窗会开在上一处的旁边 */
+function onSelect(f: MapFeatureItem | null, at?: { x: number; y: number }): void {
+  const changed = f !== selected.value
+  selected.value = f
+  anchor.value = f && at ? at : null
+  // 换了一个图斑 = 属性条数可能完全不同，高度要重量，量之前先别露脸
+  if (changed) {
+    popH.value = 0
+    popReady.value = false
+  }
+}
+
+/** 收起弹窗：内容和锚点必须一起清，只清一个会留一个看不见的锚点（下一帧又弹回来） */
+function closePop(): void {
+  selected.value = null
+  anchor.value = null
+}
+
+function measureStage(): void {
+  const el = stageEl.value
+  if (!el) return
+  stageW.value = el.clientWidth
+  stageH.value = el.clientHeight
+}
+
+let stageRO: ResizeObserver | null = null
+onMounted(() => {
+  measureStage()
+  if (stageEl.value) {
+    stageRO = new ResizeObserver(measureStage)
+    stageRO.observe(stageEl.value)
+  }
+})
+onBeforeUnmount(() => stageRO?.disconnect())
+
+// 内容换了高度就变：选中项一确定就量一次，上方放不放得下用的是这个数
+watch(selected, async () => {
+  await nextTick()
+  measurePop()
+})
+
+/**
+ * 量弹窗的**自然高度**（标题 + 正文内容），不是 offsetHeight。
+ *
+ * offsetHeight 读的是被 max-height 压过的值：上一次压矮到 300 之后，回来还是 300，
+ * 于是"上边放不下 500"这个判断永远看不到 500 的真值，方向就会来回跳。
+ * 正文的 scrollHeight 不受弹窗高度影响，两个加起来才是内容真正要占多少。
+ */
+function measurePop(): void {
+  const el = popEl.value
+  if (!el) {
+    popH.value = 0
+    popReady.value = true
+    return
+  }
+  const head = el.firstElementChild as HTMLElement | null
+  const body = el.querySelector('.pop-body') as HTMLElement | null
+  const natural = (head?.offsetHeight ?? 0) + (body?.scrollHeight ?? 0) + 2 // 上下各 1px 边框
+  popH.value = natural || el.offsetHeight
+  popReady.value = true
 }
 
 // 数据换了（换字段 / 改过滤 / 重取）：原来选中的要素已经不在屏幕上，弹窗必须跟着关
@@ -261,6 +433,7 @@ watch(
   () => [state.value?.field, state.value?.features] as const,
   () => {
     selected.value = null
+    anchor.value = null
   }
 )
 </script>
@@ -271,7 +444,8 @@ watch(
     <FilterBar v-if="filterCols.length" :key="tab?.id" :columns="filterCols" />
 
     <div class="mv-body">
-      <div class="mv-stage">
+      <!-- stageEl 必须挂在 .mv-stage 上：弹窗的 absolute 基准就是它，量它的尺寸才对得上 -->
+      <div ref="stageEl" class="mv-stage">
         <MapCanvas
           ref="canvasRef"
           :features="state.features"
@@ -281,10 +455,39 @@ watch(
           :dim="dimBase"
           :tdt-key="tdtKey"
           :selected="selected"
-          @select="selected = $event"
+          @select="onSelect"
+          @anchor="anchor = $event"
           @view="onView"
           @tilefail="tileFail = true"
         />
+
+        <!--
+          属性弹窗：开在点中的图斑上方、水平居中，箭头指着那个点（位置见 placement）。
+          移出右下角那个竖栈 —— 那里只放跟"看地图"有关的控件，弹窗是"看这一个图斑"。
+        -->
+        <div
+          v-if="selected && anchor"
+          ref="popEl"
+          class="mv-pop"
+          :class="{ below: popBelow }"
+          :style="popStyle"
+        >
+          <div class="pop-h">
+            <span>要素属性</span>
+            <button title="关闭" @click="closePop">✕</button>
+          </div>
+          <div class="pop-body">
+            <div v-for="k in state.props" :key="k" class="kv">
+              <span class="k" :title="k">{{ k }}</span>
+              <span class="v selectable" :title="showVal(selected.props[k])">
+                {{ showVal(selected.props[k]) }}
+              </span>
+            </div>
+            <p v-if="!state.props.length" class="mv-tip">
+              这张表只选了空间字段，没有其它属性 —— 在「查看数据」里能看到全部列。
+            </p>
+          </div>
+        </div>
 
         <!--
           左上浮层：底图告警 / 空间字段切换 / 统计 / 数据告警。
@@ -396,27 +599,9 @@ watch(
           五个名字并排摆着，来源（高德还是天地图）得从名字里猜，样式更是点一下才知道。
           现在按来源分组、每张底图给一张缩略图，照高德的样子来。
 
-          属性弹窗挂进同一个竖栈，从下往上长 —— 它和控件都在右下，各占一块迟早重叠。
+          这里只放"看地图"的控件；属性弹窗已经跟着点中的图斑走了（见上方 .mv-pop）。
         -->
         <div class="mv-view">
-          <div v-if="selected" class="mv-pop">
-            <div class="pop-h">
-              <span>要素属性</span>
-              <button title="关闭" @click="selected = null">✕</button>
-            </div>
-            <div class="pop-body">
-              <div v-for="k in state.props" :key="k" class="kv">
-                <span class="k" :title="k">{{ k }}</span>
-                <span class="v selectable" :title="showVal(selected.props[k])">
-                  {{ showVal(selected.props[k]) }}
-                </span>
-              </div>
-              <p v-if="!state.props.length" class="mv-tip">
-                这张表只选了空间字段，没有其它属性 —— 在「查看数据」里能看到全部列。
-              </p>
-            </div>
-          </div>
-
           <div class="mv-ctl">
             <!-- 底图面板：来源分组 + 缩略图卡片 -->
             <div v-show="panelOpen" class="bp">
@@ -750,8 +935,8 @@ watch(
  *
  * 底图切换、明暗、缩放本来就跟"有没有要素"无关，露出它们是合理的。
  *
- * 从下往上长（bottom 起点 + column-reverse 效果由 DOM 顺序保证），
- * 属性弹窗在最上面 —— 无论面板展开还是收起，都不会互相压。
+ * 这里只有"看地图"的控件：属性弹窗已经改成跟着点中的图斑走（.mv-pop），
+ * 不再挂在这个竖栈上 —— 它的位置取决于点了哪儿，跟这一排固定控件没关系。
  */
 .mv-view {
   position: absolute;
@@ -1181,29 +1366,82 @@ watch(
 
 .mv-pop {
   /*
-   * 挂在右下那个竖栈里的最上面，跟着底图面板往上长。
+   * 开在点中的图斑上方，横坐标由 placement 算（JS 那边才知道锚点在哪）。
    *
-   * 以前它是 absolute 贴右下，靠"工具条在右上、弹窗在右下"来避开重叠；
-   * 现在控件也在右下，两个都得往里挤 —— 干脆都交给同一个 flex 栈，
-   * 位置不用算。min-height: 0 是让它在栈被 max-height 卡住时能真正收缩，
-   * 否则 flex 子项的默认最小高度等于内容高度，会把面板顶出屏幕。
+   * 宽是定值：定位要先知道宽度才能决定收边到哪儿，
+   * 所以这里必须和脚本里的 POP_W 一致 —— 改一处记得改另一处。
+   * 层级在浮层（.mv-hud / .mv-view 都是 3）之上：弹窗盖住比例尺可以，
+   * 反过来就是"点了图斑却看不清属性"。
    */
-  flex: 0 1 auto;
-  min-height: 0;
-  max-height: 60vh;
+  position: absolute;
+  z-index: 4;
   width: 268px;
+  /* 画布被挤到比弹窗还窄时别整块被切掉（这时 JS 的定位会偏，但内容还可读） */
+  max-width: calc(100% - 12px);
+  max-height: 60vh;
   display: flex;
   flex-direction: column;
+  /* 内容高于 60vh 时让 .pop-body 自己滚，头部固定 */
+  min-height: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--bg-panel) 96%, transparent);
   box-shadow: var(--shadow-pop);
   backdrop-filter: blur(8px);
 }
+/*
+ * 箭头：两枚纯 border 画的三角叠起来 —— 外面那枚描边色、里面那枚弹窗底色。
+ *
+ * 之前用"旋转 45° 的方块"：方块的上半截是伸进弹窗里的，属性多的时候正文滚到底，
+ * 那半截就把最后几行字盖住了（看着像一块白斑压在内容上）。三角形只往外长，
+ * 弹窗里面除了底边那 1px 边框之外一像素都不占。
+ *
+ * 尺寸对账（above 为例，H = 弹窗底边）：
+ *   外三角 border-width 9px → 高 9；bottom: -8px → 顶边落在 H-1（正好压住那 1px 边框），
+ *   尖在 H+8。内三角高 8、bottom: -7px → 顶边也在 H-1，比外面小一圈，留出 1px 描边。
+ * 两枚都用 translateX(-50%) 对到 --pop-arrow-x（收边后弹窗会偏离锚点，箭头得自己追过去）。
+ * 不用 clip-path 画三角形：它没描边，没有描边的箭头贴着弹窗边框会像一块补丁。
+ */
+.mv-pop::before,
+.mv-pop::after {
+  content: '';
+  position: absolute;
+  left: var(--pop-arrow-x, 50%);
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-color: transparent;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+/* 弹窗在上：箭头在底边朝下，落在点击的图斑上 */
+.mv-pop:not(.below)::before {
+  bottom: -8px;
+  border-width: 9px 9px 0 9px;
+  border-top-color: var(--border);
+}
+.mv-pop:not(.below)::after {
+  bottom: -7px;
+  border-width: 8px 8px 0 8px;
+  border-top-color: var(--bg-panel);
+}
+/* 上方放不下翻到下方：箭头在顶边朝上（不跟着翻就会指反方向） */
+.mv-pop.below::before {
+  top: -8px;
+  border-width: 0 9px 9px 9px;
+  border-bottom-color: var(--border);
+}
+.mv-pop.below::after {
+  top: -7px;
+  border-width: 0 8px 8px 8px;
+  border-bottom-color: var(--bg-panel);
+}
 .pop-h {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* 压矮弹窗时标题栏不能被压：它带着关闭按钮，缩没了就关不掉 */
+  flex: 0 0 auto;
   padding: 6px 8px 6px 10px;
   border-bottom: 1px solid var(--border-soft);
   font-size: 11px;
@@ -1227,6 +1465,10 @@ watch(
   color: var(--text);
 }
 .pop-body {
+  /* 弹窗被 max-height 压矮后，由这里吸收差额并出现滚动条（标题栏固定）
+     min-height: 0 是必须的：flex 子项默认最小高度等于内容高度，不放开就压不下去 */
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: 4px 0 6px;
 }

@@ -71,7 +71,15 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  select: [f: MapFeatureItem | null]
+  /**
+   * 点选了一个要素 —— 或者点空白，`f` 为 null。
+   *
+   * `at` 是点击处相对画布的 CSS 像素：外层拿它把属性弹窗开在手指底下，
+   * 而不是永远贴在右下角（用户的视线本来就在图斑上，弹窗离得越远越要"回头找"）。
+   */
+  select: [f: MapFeatureItem | null, at?: { x: number; y: number }]
+  /** 选中的那个点在屏幕上的新位置：地图拖动 / 缩放后弹窗跟着图斑走 */
+  anchor: [p: { x: number; y: number }]
   /** 比例尺、层级显示用。mpp = 每个 CSS 像素多少米 */
   view: [v: { zoom: number; mpp: number }]
   /**
@@ -250,6 +258,26 @@ function tile(li: number, z: number, x: number, y: number): TileRec | undefined 
 /** 当前缩放下，世界宽度（device px）。归一化坐标乘它就是像素 */
 function worldPx(): number {
   return TILE * Math.pow(2, zoom.value) * dpr
+}
+
+/*
+ * 点选的锚点。
+ *
+ * 存**世界坐标**（归一化墨卡托）而不是点击时的像素：地图一拖一缩，像素就变了，
+ * 而"这个图斑在哪儿"没变 —— 存坐标才能让属性弹窗一直贴着它，而不是拖两下就漂到
+ * 别处去。CSS 像素在每次绘制时重算，见 toScreen()。
+ */
+let pickAt: { x: number; y: number } | null = null
+/** 上一次发出去的锚点：差不到半像素就别再喂 Vue 了 */
+let lastAnchor = { x: -9999, y: -9999 }
+
+/** 世界坐标 → 画布内的 CSS 像素（和 drawFeatures 里那套换算同一份） */
+function toScreen(p: { x: number; y: number }): { x: number; y: number } {
+  const w = worldPx()
+  return {
+    x: (p.x * w + cw / 2 - center.x * w) / dpr,
+    y: (p.y * w + ch / 2 - center.y * w) / dpr
+  }
 }
 
 /* -------------------------------------------------------------------- 绘制 */
@@ -440,6 +468,15 @@ function draw(): void {
     lastEmit = sig
     emit('view', { zoom: zoom.value, mpp })
   }
+
+  // 属性弹窗的锚点：拖动 / 缩放每帧都在改，只有真的挪动了半像素以上才通知
+  if (pickAt && props.selected) {
+    const a = toScreen(pickAt)
+    if (Math.abs(a.x - lastAnchor.x) + Math.abs(a.y - lastAnchor.y) > 0.5) {
+      lastAnchor = a
+      emit('anchor', a)
+    }
+  }
 }
 
 /* -------------------------------------------------------------------- 交互 */
@@ -515,7 +552,23 @@ function onUp(e: PointerEvent): void {
   // 没拖动才算点选：拖着地图经过某个图斑就弹属性，是最招人烦的一种"贴心"
   const p = localPoint(e)
   const hit = pick(p.x, p.y)
-  emit('select', hit === null ? null : prepared.value[hit].f)
+  if (hit === null) {
+    pickAt = null
+    emit('select', null)
+    return
+  }
+  /*
+   * 点击点留成世界坐标：地图一拖一缩，弹窗还能贴着同一个图斑。
+   * 反算是 drawFeatures 那套正向换算的逆运算（screen = world * w + 屏心 - 中心 * w）。
+   */
+  const w = worldPx()
+  pickAt = {
+    x: (p.x - cw / 2 + center.x * w) / w,
+    y: (p.y - ch / 2 + center.y * w) / w
+  }
+  const at = toScreen(pickAt)
+  lastAnchor = at
+  emit('select', prepared.value[hit].f, at)
 }
 
 function onWheel(e: WheelEvent): void {
