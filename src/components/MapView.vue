@@ -205,6 +205,7 @@ const scaleBar = computed(() => {
 const sridText = computed(() => {
   const f = state.value?.fields.find((x) => x.name === state.value?.field)
   if (!f) return ''
+  if (f.sridAuto) return `${f.geomType} · SRID 随几何自动转换`
   const srid = f.srid ? `EPSG:${f.srid}` : '未声明 SRID'
   return `${f.geomType} · ${srid}`
 })
@@ -218,7 +219,7 @@ const sridText = computed(() => {
  */
 const sridMissing = computed(() => {
   const f = state.value?.fields.find((x) => x.name === state.value?.field)
-  return !!f && !f.srid
+  return !!f && !f.srid && !f.sridAuto
 })
 
 /**
@@ -546,7 +547,15 @@ watch(
             不设取数上限，所以「已绘」正常等于「有几何」。少了就只有一个原因：
             库里的几何值不是合法 GeoJSON（ST_AsGeoJSON 给了 null 或坏串），解析时跳过。
           -->
-          <p v-if="state.withGeom > state.features.length" class="hud-warn">
+          <!--
+            只在一次取数完整结束后才判"解析不出来"：withGeom 在 count 那一步就有了，
+            而几何大查询还在跑（loading）时 features 还是空/上一批，这时候比大小会把
+            "还没读完"误报成"库里不是合法 GeoJSON"。报错时同理，别在错误遮罩上再叠一条。
+          -->
+          <p
+            v-if="!state.loading && !state.error && state.withGeom > state.features.length"
+            class="hud-warn"
+          >
             {{ formatCount(state.withGeom - state.features.length) }}
             个要素的几何解析不出来（库里存的值不是合法 GeoJSON），没有画出来。
           </p>

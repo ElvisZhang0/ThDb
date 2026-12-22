@@ -4203,10 +4203,35 @@ export async function readGeomValue(
     const col = quoteIdent(kind, req.column)
     const where = await whereOf(d, req, { verb: '读' })
     /*
-     * 达梦没有 ST_AsEWKT（除非装了 DMGEO2），前端也不会对 dm 出占位格；
-     * 真调到这里就直说，别让用户对着一个空面板猜。
+     * 达梦：空间字段底层是 ST_GEOMETRY 专有二进制，列表里保持原始字节；
+     * 这里只给详情区现取一格 WKT，跟 PG 的 ST_AsText 一样只取那一行那一列。
+     * 包名按新到旧试：DMGEO2（DM8 常见）→ DMGEO → 裸函数，只对「对象不存在」换下一个。
      */
-    if (kind === 'dm' || kind === 'mssql' || kind === 'oracle') {
+    if (kind === 'dm') {
+      const ident = tableIdent(kind, req)
+      const t0 = Date.now()
+      let lastErr: unknown = null
+      for (const fn of ['DMGEO2.ST_AsText', 'DMGEO.ST_AsText', 'ST_AsText']) {
+        try {
+          const r = await d.query(`select ${fn}(${col}) as v from ${ident} where ${where}`, 1)
+          if (r.error) throw new Error(r.error)
+          const raw = r.rows?.[0]?.[0]
+          const text = raw === null || raw === undefined ? null : String(raw)
+          return {
+            text,
+            bytes: text ? Buffer.byteLength(text, 'utf8') : 0,
+            ms: Date.now() - t0
+          }
+        } catch (err) {
+          lastErr = err
+          const msg = String((err as Error)?.message ?? err)
+          // [-2207] 无法解析的成员访问表达式 = 这个库没装这个包 / 函数，换下一个候选
+          if (!/\[-2207\]|无法解析的成员访问表达式/.test(msg)) break
+        }
+      }
+      throw lastErr ?? new Error('取不到这一格的 WKT 文本')
+    }
+    if (kind === 'mssql' || kind === 'oracle') {
       throw new Error('这家数据库不支持把几何转成 WKT 文本（没有 PostGIS 那套空间函数）')
     }
     /*
@@ -4341,6 +4366,17 @@ export async function updateCell(sessionId: string, upd: CellUpdate): Promise<Qu
  * - 改在删前面：草稿是按界面上的行写的，先让用户看到"改成功了"，
  *   再让删除失败把整批回滚 —— 报错信息里行的内容还是他熟悉的那个。
  */
+/**
+ * 开启事务的语句。
+ *
+ * 达梦不认裸 `begin`（实测 DM8：`begin` 报 `[-2007] 语法分析出错`，第 1 行第 6 列），
+ * 它吃的是 `start transaction`；`commit` / `rollback` 两种写法都与标准一致。
+ * 不按方言分的话，达梦下任何一次提交改动（改格子 / 删行 / 加行）都会在校验前就挂掉。
+ */
+function txBeginSql(kind: DbKind): string {
+  return kind === 'dm' ? 'start transaction' : 'begin'
+}
+
 export async function applyChanges(
   sessionId: string,
   changes: RowChanges
@@ -4355,7 +4391,7 @@ export async function applyChanges(
   // 整段独占：从 begin 到 commit / rollback 之间绝不能让别的语句挤进来 ——
   // 挤进来的那条会落在这个事务里，提交时被一起写下去，回滚时一起消失
   return exclusive(sessionId, async (d) => {
-    const begun = await d.query('begin', 1)
+    const begun = await d.query(txBeginSql(d.kind), 1)
     if (begun.error) throw new Error(begun.error)
 
     const out: RowChangeResult = { edited: 0, inserted: 0, deleted: 0 }

@@ -48,6 +48,9 @@ export class DmDriver implements DbDriver {
 
   async connect(): Promise<string> {
     const dmdb = this.load()
+    // 大字段（TEXT 在达梦里就是 CLOB）默认返回 Lob 流对象，会整列显示成 [object Object]。
+    // 必须在第一次 execute 之前设好，见函数注释
+    tuneLobFetch(dmdb)
     const host = (this.cfg.host || '').trim()
     const port = this.cfg.port || 5236
     const opts = {
@@ -101,39 +104,55 @@ export class DmDriver implements DbDriver {
    * 达梦的 execute 有两种调用形态：
    *   execute(sql, cb)
    *   execute(sql, binds, options, cb)
-   * 这里永远走两参形式 —— 我们的 SQL 里不传绑定变量（元数据查询里的名字直接内联转义）。
+   * 这里默认走两参形式 —— 我们的 SQL 里不传绑定变量（元数据查询里的名字直接内联转义）。
+   * 要带 options 时只能走四参形式，binds 给空对象 {}。
    */
-  private executeRaw(sql: string): Promise<any> {
-    return invoke<any>(this.need(), 'execute', sql)
+  private executeRaw(sql: string, opts?: Record<string, unknown>): Promise<any> {
+    return opts
+      ? invoke<any>(this.need(), 'execute', sql, {}, opts)
+      : invoke<any>(this.need(), 'execute', sql)
   }
 
   async query(sql: string, maxRows?: number): Promise<QueryResult> {
     const t0 = nowMs()
-    const res = await this.executeRaw(sql)
-    const durationMs = nowMs() - t0
-    const { columns, rows } = normalize(res)
+    /*
+     * 跟其他库一样：数据库返回什么就显示什么，不在这里把空间字段转 WKT。
+     * 但 options 仍要 `extendedMetaData: true` —— 只有它才带回列的 `dbTypeName`
+     * （ST_GEOMETRY），结果表格靠这个类型认出空间列，点开单元格时才会去取 WKT
+     * （详情区走 readGeomValue → DMGEO2.ST_AsText）。值本身不受影响，列表仍是原始字节。
+     */
+    const res = await this.executeRaw(sql, { extendedMetaData: true })
+    const base = normalize(res)
 
-    if (!columns.length) {
+    if (!base.columns.length) {
       return {
         statement: sql,
         columns: [],
         rows: [],
         rowCount: 0,
         affectedRows: res?.rowsAffected ?? res?.rowsAffectedTotal ?? undefined,
-        durationMs
+        durationMs: nowMs() - t0
       }
     }
+
+    const columns = base.columns
+    const rows = base.rows
 
     // cap = Infinity 就是"有多少读多少"（设置里已经没有取回上限这一项）
     const cap = maxRows ?? Infinity
     const truncated = rows.length > cap
-    const kept = (truncated ? rows.slice(0, cap) : rows).map((r) => r.map(toCell))
+    // 逐格解包要异步（Lob.getData 返回 Promise），这里 async map 保持行序不变
+    const kept = await Promise.all(
+      (truncated ? rows.slice(0, cap) : rows).map(async (r) =>
+        Promise.all(r.map(async (v) => toCell(await readLob(v))))
+      )
+    )
     return {
       statement: sql,
       columns,
       rows: kept,
       rowCount: kept.length,
-      durationMs,
+      durationMs: nowMs() - t0,
       truncated
     }
   }
@@ -863,6 +882,49 @@ function normalize(result: any): {
     return columns.map((c) => r?.[c.name] ?? r?.[c.name.toUpperCase()] ?? null)
   })
   return { columns, rows }
+}
+
+/**
+ * 大字段默认返回 Lob（流对象）—— 这就是 TEXT 列整列 `[object Object]` 的原因。
+ *
+ * dmdb 的 db2j：CLOB / BLOB 默认 `new Lob(...)`；Lob 是 Duplex 流、带循环引用。
+ * 进到 toCell 里 JSON.stringify 抛错，catch 退回 String(v) 就正好是这个字面量。
+ * 官方开关在模块级：`fetchAsString` 含 CLOB → 直接拼成字符串；
+ * `fetchAsBuffer` 含 BLOB → 直接给 Buffer（toCell 会转成十六进制摘要）。
+ *
+ * 不用 execute 的 options.fetchInfo：它按列名给，而列名得先跑一次才知道。
+ */
+function tuneLobFetch(dmdb: any): void {
+  const add = (list: unknown, v: unknown): number[] => {
+    const arr = Array.isArray(list) ? list : []
+    return v === undefined || arr.includes(v) ? arr : [...arr, v]
+  }
+  if (dmdb?.CLOB !== undefined) dmdb.fetchAsString = add(dmdb.fetchAsString, dmdb.CLOB)
+  if (dmdb?.BLOB !== undefined) dmdb.fetchAsBuffer = add(dmdb.fetchAsBuffer, dmdb.BLOB)
+}
+
+/**
+ * 兜底解包残留的 Lob 对象。
+ *
+ * 全局开关不一定盖住所有情况（列级 fetchInfo 覆盖、驱动小版本不认这个配置），
+ * 所以查询结果里还遇到 Lob 就现场 getData()。Lob 是流，同步拿不到内容，只能 await。
+ * 读失败原样交回 toCell（宁可显示 [object Object] 也不能因为一格读不出来把整个结果打掉）。
+ */
+async function readLob(v: unknown): Promise<unknown> {
+  if (v === null || typeof v !== 'object') return v
+  const lob = v as { getData?: () => Promise<unknown>; close?: () => Promise<unknown> }
+  if (typeof lob.getData !== 'function') return v
+  try {
+    return await lob.getData()
+  } catch {
+    return v
+  } finally {
+    try {
+      await lob.close?.()
+    } catch {
+      /* 关流出错不影响已经读到的内容 */
+    }
+  }
 }
 
 /** 给 app.info 用：dmdb 到底装上了没有 */

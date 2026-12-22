@@ -151,6 +151,12 @@ export function buildCond(kind: DbKind, c: FilterCond): string {
 export function isSpatialType(t: string, kind?: DbKind): boolean {
   const s = (t ?? '').trim()
   if (/^(geometry|geography)\b/i.test(s)) return true
+  /*
+   * 达梦：新版本数据字典给出具体子类型（ST_POINT / ST_MULTIPOLYGON …），
+   * 老版本是笼统的 ST_GEOMETRY，还有兼容 SDO_GEOMETRY。不认它们，地图会说
+   * "这个对象没有空间字段"。具体形状交给 parseSpatialType 剥 ST_ 前缀。
+   */
+  if (kind === 'dm') return /^(ST_[A-Z]+|SDO_GEOMETRY)$/i.test(s)
   if (!isMysqlLike(kind)) return false
   return /^(point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)$/i.test(
     s

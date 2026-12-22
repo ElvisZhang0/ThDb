@@ -84,6 +84,22 @@ export function parseSpatialType(t: string): SpatialType | null {
   if (/^(point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)$/i.test(s)) {
     return { base: 'geometry', geomType: s.toUpperCase(), srid: undefined }
   }
+  /*
+   * 达梦：新版本数据字典已经给出具体子类型（ST_POINT / ST_MULTIPOLYGON /
+   * ST_MULTILINESTRING …），老版本只有笼统的 ST_GEOMETRY。剥掉 ST_ 前缀后
+   * 跟上面的裸类型名对齐（ST_GEOMETRY → GEOMETRY 走通用几何）。
+   * 子类型和 SRID 仍存在几何对象自身，地图取数交给 DMGEO2 自己判。
+   */
+  if (/^ST_/i.test(s)) {
+    const sub = s.slice(3).toUpperCase()
+    if (
+      /^(GEOMETRY|POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION)$/.test(
+        sub
+      )
+    ) {
+      return { base: 'geometry', geomType: sub, srid: undefined }
+    }
+  }
   return null
 }
 

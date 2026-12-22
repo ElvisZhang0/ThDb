@@ -291,6 +291,8 @@ export interface MapField {
   srid?: number
   /** 有 SRID 但当前库转不了 WGS84（MySQL 的国内投影坐标系基本都是这种情况） */
   noTransform?: boolean
+  /** SRID 存在几何对象自己身上、由库的 ST_Transform 自动识别（达梦 DMGEO2） */
+  sridAuto?: boolean
 }
 
 /** 一个要素：几何（GeoJSON，WGS84）+ 属性。几何在渲染前一次性投到高德坐标 */
@@ -2570,7 +2572,9 @@ export const useAppStore = defineStore('app', () => {
        * 这种列只能原样把米制坐标吐出来，画出来是贴在 (0,0) 附近的垃圾，
        * 所以标一下，界面上明说"转不了"，而不是让人对着空画布猜。
        */
-      noTransform: isMysqlLike(kind) && !!srid && srid !== 4326
+      noTransform: isMysqlLike(kind) && !!srid && srid !== 4326,
+      // 达梦列类型里看不到 SRID，但几何自带，ST_Transform 会自己认（也别误报"未声明 SRID"）
+      sridAuto: kind === 'dm' && !srid
     }
   }
 
@@ -2591,6 +2595,14 @@ export const useAppStore = defineStore('app', () => {
       const projected = field.srid !== undefined && field.srid !== 4326 && field.srid !== 4490
       // 7 位小数 ≈ 1cm，够规划图斑用；再多只是把几十 MB 的 JSON 往 IPC 里灌
       return projected ? `ST_AsGeoJSON(ST_Transform(${q}, 4326), 7)` : `ST_AsGeoJSON(${q}, 7)`
+    }
+    /*
+     * 达梦 DMGEO2：SRID 存在几何对象自己身上（4527 这类米制坐标必须先转 4326），
+     * `ST_Transform` 无需我们告诉它源坐标系；输出与 PostGIS 一样是经纬度的
+     * GeoJSON（已实测 4527 → 118.57,24.91，且 4326 再转一次是恒等）。
+     */
+    if (kind === 'dm') {
+      return `DMGEO2.ST_AsGeoJSON(DMGEO2.ST_Transform(${q}, 4326))`
     }
     return `ST_AsGeoJSON(${q})`
   }
@@ -2887,13 +2899,20 @@ export const useAppStore = defineStore('app', () => {
     if (!cfg) return
     const key = spatialKey(connId, database, schema)
     if (spatialIdx.value[key] || spatialBusy.has(key)) return
-    if (cfg.kind !== 'postgres' && cfg.kind !== 'kingbase' && !isMysqlLike(cfg.kind)) return
+    if (cfg.kind !== 'postgres' && cfg.kind !== 'kingbase' && cfg.kind !== 'dm' && !isMysqlLike(cfg.kind)) return
 
     spatialBusy.add(key)
     try {
       const ns = (schema ?? database ?? '').replace(/'/g, "''")
       const sql =
-        isMysqlLike(cfg.kind)
+        cfg.kind === 'dm'
+          ? // 达梦新版本数据字典里空间列已经给出具体子类型（ST_POINT / ST_MULTIPOLYGON …），
+            // 老版本可能还是笼统的 ST_GEOMETRY —— 用 like 一起兜住，统一交给 parseSpatialType
+            `select table_name as t, data_type as dt
+               from all_tab_columns
+              where owner = '${ns}'
+                and (data_type like 'ST_%' or data_type = 'SDO_GEOMETRY')`
+          : isMysqlLike(cfg.kind)
           ? `select table_name as t, column_type as dt
                from information_schema.columns
               where table_schema = '${ns}'

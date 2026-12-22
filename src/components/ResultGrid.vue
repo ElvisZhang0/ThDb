@@ -120,10 +120,10 @@ const detail = ref<{
   ms?: number
 } | null>(null)
 
-/** 这一列是不是空间列（geom / geography / 各种子类型） */
+/** 这一列是不是空间列（geom / geography / 各种子类型；达梦的 ST_GEOMETRY 要按方言认） */
 function isGeomCol(ci: number): boolean {
   const c = props.result.columns[ci]
-  return !!c && isSpatialType(c.dataType)
+  return !!c && isSpatialType(c.dataType, sqlKind())
 }
 
 /** 这一列是不是二进制 / 大对象列（bytea / blob …）—— 编辑入口是「导入文件 / 导出文件」 */
@@ -1904,7 +1904,7 @@ function cellEditable(ci: number): boolean {
    * 写几何本来就得 `ST_GeomFromText('MULTIPOLYGON((...))', 4527)`，
    * 在 SQL 编辑器里写一条 update 才是正路。
    */
-  if (isSpatialType(c.dataType)) return false
+  if (isSpatialType(c.dataType, sqlKind())) return false
   /*
    * 二进制列同样不进编辑框：格子里是 `0x…` 的前 64 字节，改它等于让用户
    * 手敲一段十六进制。入口是详情区的「导入文件 / 导出文件」——
