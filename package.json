@@ -1,6 +1,6 @@
 {
   "name": "thbd",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "ThBD - 数据库管理工具（PostgreSQL / MySQL / KingBase / 达梦）",
   "author": "张萌",
